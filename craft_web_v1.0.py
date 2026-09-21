@@ -198,7 +198,7 @@ _install_webview_disposal_guard()
 
 
 DEFAULT_GAME_ROOT = r"D:\Steam\steamapps\common\CraftTheWorld"
-APP_VERSION = "1.1"
+APP_VERSION = "1.2"
 APP_ID = "crafttheworld-modifier"
 # Public release metadata for the maintainer's GitHub repository.  The UI
 # performs one display-only check after startup; it never downloads or applies
@@ -455,21 +455,39 @@ def _clean_display_label(value):
 
 
 def _load_mod_resource_translations():
-    """Load Chinese resource titles supplied by installed mods.
+    """Load official and mod Chinese resource titles from game locale CSVs.
 
-    Base-game item_translations.txt remains the primary source.  This fills
-    otherwise untranslated resource IDs such as mod equipment without trusting
-    the game's often-garbled in-memory display strings.
+    The base game and DLCs ship ``lang/craft_resources*.csv`` files, while
+    installed mods commonly ship the same files below their own directories.
+    The modifier's bundled ``item_translations.txt`` remains an explicit
+    override, but the installed locale is the authoritative fallback for new
+    DLC resources and corrected translations.
     """
     result = {}
+    locale_files = []
+    base_lang = os.path.join(GAME_ROOT, "lang")
+    if os.path.isdir(base_lang):
+        try:
+            locale_files.extend(
+                os.path.join(base_lang, name)
+                for name in sorted(os.listdir(base_lang))
+                if re.fullmatch(r"craft_resources(?:_\d+)?\.csv", name, re.I)
+            )
+        except OSError:
+            pass
     mods_dir = os.path.join(GAME_ROOT, "mods")
-    if not os.path.isdir(mods_dir):
-        return result
-    try:
-        for root, _dirs, files in os.walk(mods_dir):
-            if "craft_resources.csv" not in files:
-                continue
-            path = os.path.join(root, "craft_resources.csv")
+    if os.path.isdir(mods_dir):
+        try:
+            for root, _dirs, files in os.walk(mods_dir):
+                locale_files.extend(
+                    os.path.join(root, name)
+                    for name in sorted(files)
+                    if re.fullmatch(r"craft_resources(?:_\d+)?\.csv", name, re.I)
+                )
+        except OSError:
+            pass
+    for path in dict.fromkeys(locale_files):
+        try:
             with open(path, "r", encoding="utf-8-sig", newline="") as handle:
                 rows = csv.reader(handle, delimiter=";")
                 header = next(rows, [])
@@ -486,9 +504,10 @@ def _load_mod_resource_translations():
                     label = _clean_display_label(row[chinese_column] if chinese_column < len(row) else "")
                     if label:
                         result.setdefault(key[:-1].lower(), label)
-    except Exception:
-        # Translation support must never make the trainer fail to start.
-        pass
+        except (OSError, UnicodeError, csv.Error):
+            # One bad optional locale must not hide the remaining installed
+            # translation files or prevent the modifier from starting.
+            continue
     return result
 
 
@@ -546,52 +565,150 @@ def _is_known_runtime_item_id(name_en):
     return not GAME_RESOURCE_IDS or name in GAME_RESOURCE_IDS
 
 
-def _load_creature_definition_health():
-    """Read creature IDs and their configured base HP from local data files.
-
-    Creature names are not present in the Chinese language pack as editable
-    text, but ``data/creatures*.xml`` is the authoritative source for the
-    raw IDs and base parameters used by this installed game/mod set.  This is
-    read-only metadata; runtime values continue to come from live objects.
-    """
-    result = {}
+def _creature_definition_roots():
+    """Return base/DLC definition folders in the game's load order."""
     roots = [GAME_DATA_DIR]
     mods_dir = os.path.join(GAME_ROOT, "mods")
     if os.path.isdir(mods_dir):
-        for current, _dirs, _files in os.walk(mods_dir):
+        for current, dirs, _files in os.walk(mods_dir):
+            dirs.sort(key=str.lower)
             if os.path.basename(current).lower() == "data":
                 roots.append(current)
-    for root in roots:
+    return roots
+
+
+def _load_creature_definitions():
+    """Build one read-only index from base-game and installed DLC XML files.
+
+    A creature's runtime ID is the only accepted evidence for identity.  The
+    index deliberately keeps its XML fields (AI, clan, tags, bestiary key,
+    icon and inherited health) together, instead of treating maximum health
+    as an identity signature.
+    """
+    definitions = {}
+    for root in _creature_definition_roots():
         try:
-            files = [name for name in os.listdir(root)
-                     if re.fullmatch(r"creatures(?:_\d+)?\.xml", name, re.I)]
+            files = sorted((name for name in os.listdir(root)
+                            if re.fullmatch(r"creatures(?:_\d+)?\.xml", name, re.I)),
+                           key=str.lower)
         except OSError:
             continue
-        for name in files:
+        for filename in files:
             try:
-                tree = ET.parse(os.path.join(root, name))
+                tree = ET.parse(os.path.join(root, filename))
                 for creature in tree.getroot().iter("creature"):
                     creature_id = str(creature.get("name") or "").strip().lower()
-                    if not creature_id:
+                    if not re.fullmatch(r"[a-z][a-z0-9_]*", creature_id):
                         continue
-                    health = None
+                    entry = dict(definitions.get(creature_id) or {})
+                    # Keep the XML creature name separate from params/id;
+                    # the latter is an engine-side semantic ID and can be
+                    # different from the concrete runtime creature name.
+                    entry.update({"creature_id": creature_id,
+                                  "source": os.path.join(root, filename)})
+                    parent_id = str(creature.get("from") or "").strip().lower()
+                    if re.fullmatch(r"[a-z][a-z0-9_]*", parent_id):
+                        entry["from"] = parent_id
                     params = creature.find("params")
                     if params is not None:
                         for item in params:
-                            if str(item.get("name") or "").lower() == "healt":
+                            param_name = str(item.get("name") or item.tag or "").strip().lower()
+                            value = str(item.get("value") or "").strip()
+                            if param_name in ("ai", "id", "clan", "tags", "beastiary_name", "ico") and value:
+                                entry[param_name] = value.lower()
+                            elif param_name == "healt" and value:
                                 try:
-                                    health = float(item.get("value"))
+                                    entry["health"] = float(value)
                                 except (TypeError, ValueError):
                                     pass
-                                break
-                    if health is not None:
-                        result[creature_id] = health
-            except (OSError, ET.ParseError):
+                    definitions[creature_id] = entry
+            except (OSError, ET.ParseError, UnicodeError):
                 continue
+
+    # DLC definitions often carry only ``from=base_id``.  Resolve missing
+    # semantics through that chain, matching the game's inheritance model.
+    inheritable = ("ai", "id", "clan", "tags", "beastiary_name", "ico", "health")
+    for _ in range(len(definitions) + 1):
+        changed = False
+        for creature_id, entry in definitions.items():
+            parent = definitions.get(str(entry.get("from") or "").lower())
+            if not parent:
+                continue
+            for key in inheritable:
+                if key not in entry and key in parent:
+                    entry[key] = parent[key]
+                    changed = True
+        if not changed:
+            break
+    return definitions
+
+
+def _load_creature_definition_health(definitions=None):
+    definitions = definitions if isinstance(definitions, dict) else _load_creature_definitions()
+    result = {}
+    for creature_id, entry in definitions.items():
+        try:
+            value = float(entry.get("health"))
+            if math.isfinite(value) and value > 0.0:
+                result[creature_id] = value
+        except (TypeError, ValueError):
+            continue
     return result
 
 
+def _load_creature_display_names(definitions=None):
+    """Load the installed game's authoritative creature translations.
+
+    The beastiary table contains both simplified and traditional Chinese;
+    the modifier uses the simplified column when available and keeps the raw
+    creature ID as a safe fallback for DLC entries without a beastiary row.
+    """
+    result = {}
+    path = os.path.join(GAME_ROOT, "lang", "beastiary_locale.csv")
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle, delimiter=";"):
+                creature_id = str(row.get("key") or "").strip().lower()
+                if not creature_id:
+                    continue
+                label = _clean_display_label(row.get("chinese") or "")
+                if not label:
+                    label = _clean_display_label(row.get("chinese_t") or "")
+                if label:
+                    result[creature_id] = label
+    except (OSError, UnicodeError, csv.Error):
+        pass
+    # Some DLC forms are translated under their bestiary key rather than the
+    # concrete runtime creature ID.  Keep the explicit runtime-ID translation
+    # first, then use that bestiary alias only when the concrete row is absent.
+    for creature_id, entry in (definitions or {}).items():
+        alias = str(entry.get("beastiary_name") or "").strip().lower()
+        if creature_id not in result and alias in result:
+            result[creature_id] = result[alias]
+    return result
+
+
+def _creature_category_from_definition(creature_id, entry):
+    """Classify only from explicit installed definition semantics."""
+    creature_id = str(creature_id or "").strip().lower()
+    entry = entry if isinstance(entry, dict) else {}
+    ai = str(entry.get("ai") or "").strip().lower()
+    native_id = str(entry.get("id") or "").strip().lower()
+    clan = str(entry.get("clan") or "").strip().lower()
+    if creature_id in ("worker", "worker_female") or ai == "worker":
+        return "dwarf"
+    if creature_id.endswith("_pet") or ai in ("pet", "imppet"):
+        return "pet"
+    if clan == "dwarfs" or native_id == "dwarf_ally":
+        return "other"
+    if clan == "other" or native_id == "base_creature":
+        return "other"
+    return "monster"
+
+
 CREATURE_DEFINITION_HEALTH = {}
+CREATURE_DISPLAY_NAMES = {}
+CREATURE_DEFINITIONS = {}
 _LOCAL_RESOURCE_METADATA_LOCK = threading.RLock()
 _LOCAL_RESOURCE_METADATA_ROOT = ""
 
@@ -604,7 +721,7 @@ def _ensure_local_resource_metadata(force=False):
     mod collection cannot delay the first window paint.
     """
     global GAME_RESOURCE_TRANSLATIONS, GAME_RESOURCE_IDS
-    global CREATURE_DEFINITION_HEALTH, _LOCAL_RESOURCE_METADATA_ROOT
+    global CREATURE_DEFINITION_HEALTH, CREATURE_DISPLAY_NAMES, CREATURE_DEFINITIONS, _LOCAL_RESOURCE_METADATA_ROOT
     root = os.path.normcase(os.path.abspath(GAME_ROOT))
     with _LOCAL_RESOURCE_METADATA_LOCK:
         if not force and _LOCAL_RESOURCE_METADATA_ROOT == root:
@@ -612,7 +729,9 @@ def _ensure_local_resource_metadata(force=False):
         translations = _load_mod_resource_translations()
         GAME_RESOURCE_TRANSLATIONS = translations
         GAME_RESOURCE_IDS = _load_resource_id_whitelist()
-        CREATURE_DEFINITION_HEALTH = _load_creature_definition_health()
+        CREATURE_DEFINITIONS = _load_creature_definitions()
+        CREATURE_DEFINITION_HEALTH = _load_creature_definition_health(CREATURE_DEFINITIONS)
+        CREATURE_DISPLAY_NAMES = _load_creature_display_names(CREATURE_DEFINITIONS)
         _LOCAL_RESOURCE_METADATA_ROOT = root
 
 
@@ -640,20 +759,24 @@ V2_GOLD_VAL_OFF = 0x158
 V2_GOLD_ENC = 0x204
 V2_GOLD_KEY = 0x94
 
-# V1 物品偏移
+# V1 CraftResource layout.  CTW Code Explorer confirms that Count/duplicate
+# are encrypted with independent keys and that SetCount updates both copies.
+# These are object-relative fields, not database RVAs, so runtime validation
+# still comes from the scanned CraftResource slot and its item id.
 ITEM_BASE_OFFSET = 0xDE3BB0
 ITEM_ARR_PTR     = 0x1C
 ITEM_ARR_END     = 0x20
 SLOT_SIZE        = 0x290
+OFF_RESOURCE_ID = 0x050  # CraftResource::Id; runtime-verified to match the vector index
 OFF_NAME_EN   = 0x5C
-OFF_SLOT_IDX  = 0x06C
-OFF_DEC1      = 0x08C
+OFF_NAME_LENGTH = 0x06C  # inline std::string length, not a resource/slot id
+OFF_DEC1      = 0x08C  # CraftResource::Count (encrypted value)
 OFF_NAME_CN   = 0x134
-OFF_ENC1      = 0x1E4
-OFF_DEC2      = 0x1E8
-OFF_ENC2      = 0x1EC
-OFF_SHOP_PRICE  = 0x198
-OFF_SHOP_QTY    = 0x194
+OFF_ENC1      = 0x1E4  # CraftResource::CountCryptKey
+OFF_DEC2      = 0x1E8  # CraftResource::CountDuplicate (encrypted value)
+OFF_ENC2      = 0x1EC  # CraftResource::CountDuplicateCryptKey
+OFF_SHOP_PRICE  = 0x198  # CraftResource::ShopCost
+OFF_SHOP_QTY    = 0x194  # CraftResource::ShopCount
 
 # Steam V1 Worker: zero-based index into names.txt / names_female.txt.
 V1_DWARF_NAME_INDEX = 0x18C
@@ -1120,35 +1243,65 @@ def _read_ascii_string(pm, addr, max_len=16):
         return ""
 
     null_idx = raw.find(b'\x00')
-
     if null_idx >= 0:
-
         raw = raw[:null_idx]
-
     try:
-
         return raw.decode('ascii')
-
     except UnicodeDecodeError:
-
         return ""
 
-def _read_item_name(pm, slot_addr, offset, max_direct=16, max_ptr=32):
-    """读取物品名称，自动识别偏移处是指针还是直接字符串（V1/V2通用）
-    优先尝试作为指针解引用，失败则直接读取ASCII字符串。
+
+def _read_native_string_object(pm, address, max_chars=96):
+    """Read the game's MSVC std::string field in either SSO or heap form.
+
+    Several BaseMob subclasses store their native creature/group name inline,
+    while others use the heap pointer form.  Treating the first four bytes as
+    a pointer unconditionally made the inline names disappear and caused the
+    UI to fall back to the generic label.
     """
-    import re as _re
     try:
-        ptr = pm.read_int(slot_addr + offset)
+        address = int(address)
+        size = int(pm.read_int(address + 0x10) or 0)
+        capacity = int(pm.read_int(address + 0x14) or 0)
+        if 0 <= size <= int(max_chars) and capacity >= size:
+            # MSVC's 32-bit basic_string stores short strings inline and
+            # uses a 15-byte inline capacity.  Do not infer the storage mode
+            # from the first four characters: IDs such as ``ww_bee`` can
+            # numerically look like a valid heap pointer.
+            if capacity <= 15:
+                raw = pm.read_bytes(address, max(1, size))
+            else:
+                first = int(pm.read_int(address) or 0) & 0xFFFFFFFF
+                if not _is_plausible_32bit_pointer(first):
+                    return ""
+                raw = pm.read_bytes(first, max(1, size))
+            return bytes(raw).split(b"\0", 1)[0].decode("ascii", "ignore").strip().lower()
+    except Exception:
+        pass
+    return ""
+
+def _read_item_name(pm, slot_addr, offset, max_direct=16, max_ptr=32):
+    """Read a resource ID without confusing MSVC SSO bytes for a pointer."""
+    import re as _re
+    string_address = int(slot_addr) + int(offset)
+    name = _read_native_string_object(pm, string_address, max(max_direct, max_ptr, 64))
+    if name and len(name) >= 2 and _re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", name):
+        return name
+
+    # Compatibility fallback for older layouts that store a plain pointer or
+    # fixed buffer rather than a complete std::string object.  Only use it
+    # when the size/capacity-based reader above could not validate the field.
+    try:
+        ptr = pm.read_int(string_address)
         if _is_plausible_32bit_pointer(ptr):
             name = _read_ascii_string(pm, ptr, max_ptr)
-            if name and len(name) >= 2 and _re.match(r"^[a-zA-Z][a-zA-Z0-9_]*$", name):
+            if name and len(name) >= 2 and _re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", name):
                 return name
     except Exception:
         pass
     try:
-        name = _read_ascii_string(pm, slot_addr + offset, max_direct)
-        if name and len(name) >= 2 and _re.match(r"^[a-zA-Z][a-zA-Z0-9_]*$", name):
+        name = _read_ascii_string(pm, string_address, max_direct)
+        if name and len(name) >= 2 and _re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", name):
             return name
     except Exception:
         pass
@@ -1341,174 +1494,135 @@ def get_item_names(name_en, name_cn_from_memory=''):
 
     return name_en, display_cn
 
-def _categorize_item(name_en):
-    """根据英文名对物品分类"""
+def _categorize_item(name_en, display_name=""):
+    """Classify a resource ID by use first, then by material.
 
-    n = name_en.lower()
+    The former heuristic used an empty string as a fallback weapon keyword,
+    and ``'' in item_id`` is always true.  That made a large portion of the
+    catalogue look like weapons.  Keep this intentionally conservative: an
+    unknown item is left in a catch-all category instead of guessing wildly.
+    """
+    item_id = str(name_en or "").strip().lower()
+    tokens = {token for token in re.split(r"[^a-z0-9]+", item_id) if token}
+    label = str(display_name or "").strip()
 
-    # 技能书
+    def has(*words):
+        return any(word in tokens for word in words)
 
-    if n.endswith('_skill') or n.endswith('_skill'):
+    def contains(*parts):
+        return any(part in item_id for part in parts)
 
+    def label_has(*words):
+        return any(word in label for word in words)
+
+    # Explicit event / achievement resources should never be treated as loot.
+    if item_id.startswith(("ach_", "m_")) or item_id in {
+        "mcompas", "mportal", "mlight", "mfire", "mforest", "mhorn",
+        "mrain", "mcollect", "mexplosion", "mimp", "point_click",
+    }:
+        return "任务/特殊"
+    if item_id.endswith("_skill") or has("skillbook", "skill"):
         return "技能书"
-
-    # 种子
-
-    if n.startswith('seed') or n == 'seed':
-
+    if item_id == "seed" or item_id.startswith("seed_") or has("seed", "sapling"):
         return "种子/农业"
 
-    # 食物/饮品
-
-    food_keywords = ['apple', 'berry', 'berries', 'tomato', 'potato', 'carrot',
-
-                     'beer', 'wine', 'tea', 'coffee', 'sugar', 'bread', 'flour',
-
-                     'egg', 'milk', 'cheese', 'pumpkin', 'mushroom', 'soup',
-
-                     'cake', 'pie', 'jam', 'juice', 'salad', 'fish', 'cone',
-
-                     'tangerine', 'blueberries', 'cucumber']
-
-    if any(k in n for k in food_keywords):
-
-        return "食物/饮品"
-
-    # 资源/材料
-
-    resource_keywords = ['dirt', 'sand', 'stone', 'coal', 'iron', 'silver', 'gold',
-
-                         'mithril', 'wood', 'water', 'steel', 'cabel', 'brick',
-
-                         'glass', 'clay', 'wool', 'silk', 'leather', 'bone',
-
-                         'shell', 'fur', 'feather', 'essence', 'ink']
-
-    if any(k in n for k in resource_keywords) and 'ingot' not in n:
-
-        return "资源/材料"
-
-    # 金属/锭
-
-    if 'ingot' in n:
-
-        return "金属/锭"
-
-    # 武器
-
-    weapon_keywords = ['sword', 'dagger', 'club', 'spear', 'staff', 'bow_',
-
-                       'mstaff', 'gun', 'rifle', 'pistol', 'cannon', 'flamethrower',
-
-                       'hammer', 'mace', 'axe_' if n.endswith('_axe') else '']  # 斧头类武器
-
-    if any(k in n for k in weapon_keywords):
-
+    # Wearable / usable purpose always wins over its material, e.g. an
+    # iron_sword is a weapon, not an iron resource; fishing_rod is a tool,
+    # not food because its ID happens to contain "fish".
+    if (has("sword", "dagger", "club", "spear", "staff", "bow", "gun", "rifle",
+            "pistol", "cannon", "flamethrower", "mace", "crossbow") or
+            item_id.endswith("_axe") or contains("mstaff")):
         return "武器"
-
-    # 工具类/斧头
-
-    if n.startswith('axe_') or n.startswith('pick_') or n.startswith('chopper'):
-
+    if (item_id.startswith(("axe_", "pick_", "chopper")) or
+            has("tool", "bucket", "scissors", "saw", "fishing", "sieve",
+                "grinding", "parachute", "ladder", "climbing", "shovel", "hoe", "trap")):
         return "工具"
-
-    # 工具
-
-    tool_keywords = ['bucket', 'scissors', 'saw', 'fishing', 'sieve', 'grinding',
-
-                     'lamp_miner', 'parachute', 'climbing', 'ladder']
-
-    if any(k in n for k in tool_keywords):
-
-        return "工具"
-
-    # 防具
-
-    armor_keywords = ['helm', 'helmet', 'boots', 'shield', 'armor', 'hat',
-
-                      'cloak', 'shirt', 'apron', 'glove', 'backpack', 'bag_']
-
-    if any(k in n for k in armor_keywords):
-
+    if has("helm", "helmet", "boots", "boot", "shield", "armor", "armour",
+           "hat", "cloak", "shirt", "apron", "glove", "backpack", "bag"):
         return "防具/装备"
+    if has("ring", "amulet", "talisman", "brooch", "belt"):
+        return "配件/饰品"
+    if (has("ammo", "arrow", "bolt", "bullet") or item_id.startswith("ammo") or
+            contains("_ammo", "ammoh") or item_id.endswith(("_arrow", "_bolt"))):
+        return "弹药"
+    if (has("potion", "elixir", "elexir", "scroll", "bandage") or
+            item_id.endswith(("_potion", "_elixir", "_elexir", "_scroll")) or
+            item_id.startswith(("regen_", "health_", "healt_"))):
+        return "药水/消耗"
+    if item_id.startswith("mana_") and item_id not in {
+        "mana_pylon", "mana_generator", "mana_expander",
+    }:
+        return "药水/消耗"
+    if has("pylon", "generator", "expander", "portal", "rune", "spell",
+           "crystal", "spark", "flame", "tunder", "magic"):
+        return "魔法/符文"
 
-    # 魔法/弹药
-
-    if n.startswith('ammo') or n.endswith('_arrow'):
-
-        return "弹药/魔法"
-
-    # 药水
-
-    if n.endswith('_elexir') or n.endswith('potion') or n.endswith('_ring') or n.endswith('amulet'):
-
-        return "药水/卷轴"
-
-    if n.startswith('regen_') or n.startswith('healt') or n.startswith('mana_'):
-
-        if n not in ('mana_pylon', 'mana_generator', 'mana_expander'):
-
-            return "药水/卷轴"
-
-    # 魔法/能量相关
-
-    magic_keywords = ['pylon', 'generator', 'expander', 'portal', 'rune',
-
-                      'spark', 'flame', 'tunder', 'fire_', 'magic']
-
-    if any(k in n for k in magic_keywords):
-
-        return "弹药/魔法"
-
-    # 家具
-
-    furniture_keywords = ['bed', 'chair', 'table', 'sofa', 'carpet', 'lamp',
-
-                          'clock', 'mirror', 'vase', 'bookshelf', 'picture',
-
-                          'plant_pot', 'cushion', 'curtain', 'shelf']
-
-    if any(k in n for k in furniture_keywords):
-
-        return "家具"
-
-    # 建筑
-
-    building_keywords = ['_wall', '_block', '_door', '_window', 'torch', 'barrel',
-
-                         'locker', 'staging', 'fence', 'gate', 'stair', 'roof',
-
-                         '_floor', 'foundation']
-
-    if any(k in n for k in building_keywords):
-
-        return "建筑"
-
-    # 装饰
-
-    decoration_keywords = ['garland', 'flower', 'plant', 'flag', 'decorative',
-
-                           'snow_globe', 'firework', 'skin_']
-
-    if any(k in n for k in decoration_keywords):
-
-        return "装饰"
-
-    # 特殊
-
-    special_keywords = ['alien', 'dragon', 'wyvern', 'vivern', 'portal_biome',
-
-                        'mcompas', 'mportal', 'mlight', 'mfire', 'mforest',
-
-                        'mhorn', 'mrain', 'mcollect', 'mexplosion', 'mimp',
-
-                        'point_click', 'm_' ,'rune']
-
-    if any(k in n for k in special_keywords):
-
-        return "特殊/任务"
-
-    return "配件/饰品"
+    if has("bed", "chair", "table", "sofa", "carpet", "lamp", "clock",
+           "mirror", "vase", "bookshelf", "picture", "cushion", "curtain",
+           "shelf", "garland", "flower", "decorative", "firework", "skin") or contains("plant_pot"):
+        return "家具/装饰"
+    if has("wall", "block", "door", "window", "torch", "barrel", "locker",
+           "staging", "fence", "gate", "stair", "roof", "floor", "foundation",
+           "workbench", "workshop", "warehouse", "storage", "platform", "pipe"):
+        return "建筑/设施"
+    if has("plant", "tree", "bush", "shrub"):
+        return "家具/装饰"
+    if has("apple", "berry", "berries", "tomato", "potato", "carrot", "beer",
+           "wine", "tea", "coffee", "sugar", "bread", "flour", "egg", "milk",
+           "cheese", "pumpkin", "mushroom", "soup", "cake", "pie", "jam",
+           "juice", "salad", "fish", "cone", "tangerine", "blueberries", "cucumber",
+           "rice"):
+        return "食物/饮品"
+    if has("ingot", "alloy"):
+        return "金属/锭"
+    if has("dirt", "sand", "stone", "coal", "iron", "silver", "gold", "mithril",
+           "wood", "water", "steel", "cable", "cabel", "brick", "glass", "clay",
+           "wool", "silk", "leather", "bone", "shell", "fur", "feather", "essence",
+           "ink", "ore", "metal", "plastic", "wire", "board", "screw", "battery",
+           "fuel", "reactor", "processor", "resonator"):
+        return "资源/材料"
+    if contains("sword", "saber", "dagger", "spear", "mace", "club", "giantaxe", "catapult"):
+        return "武器"
+    if contains("compass", "trap", "fishingrod"):
+        return "工具"
+    if contains("wall", "door", "window", "arch", "bridge", "column", "collumn", "corrid",
+                "ceiling", "facade", "tower", "camp", "hatch", "forge", "furnace", "kitchen",
+                "laboratory", "smithy", "boiler", "station", "railway", "building", "blockage"):
+        return "建筑/设施"
+    if contains("statue", "candle", "chandelier", "relief", "pennant", "aquarium", "bookcase",
+                "clock", "wreath", "garland", "picture"):
+        return "家具/装饰"
+    if contains("chitin", "claw", "horn", "slime", "soul", "brain", "bee", "beetle"):
+        return "资源/材料"
+    # IDs from old saves and mods are often compacted (for example
+    # ``aacrystal``), so their readable Chinese label is a safer final hint.
+    if label_has("头盔", "护甲", "靴", "盾", "披风", "斗篷", "手套", "背包", "帽"):
+        return "防具/装备"
+    if label_has("戒指", "项链", "护符", "徽章"):
+        return "配件/饰品"
+    if label_has("弓", "剑", "匕首", "长矛", "矛", "法杖", "魔杖", "步枪", "手枪", "火炮", "锤", "木棒", "军刀", "巨斧", "弩炮"):
+        return "武器"
+    if label_has("鱼竿", "工具", "矿镐", "镐", "锯", "水桶", "剪刀", "梯", "陷阱", "降落伞"):
+        return "工具"
+    if label_has("子弹", "弹药", "炮弹", "箭矢"):
+        return "弹药"
+    if label_has("药水", "药剂", "卷轴", "治疗", "恢复"):
+        return "药水/消耗"
+    if label_has("种子", "树苗"):
+        return "种子/农业"
+    if label_has("水晶", "符文", "法力", "魔法", "传送门"):
+        return "魔法/符文"
+    if label_has("墙", "地板", "屋顶", "仓库", "工坊", "平台", "围栏", "大门", "楼梯", "管道", "方块", "火把", "门框", "拱门", "桥", "石柱", "木柱", "炉", "厨房", "实验室", "保险箱", "锻造", "训练场", "营地", "塌方", "建筑", "铁路", "塔", "箱", "容器"):
+        return "建筑/设施"
+    if label_has("床", "椅", "桌", "地毯", "壁灯", "台灯", "时钟", "镜", "花瓶", "书架", "画像", "装饰", "旗帜", "灌木", "植物", "盆栽", "雕像", "蜡烛", "吊灯", "浮雕", "鱼缸"):
+        return "家具/装饰"
+    if label_has("苹果", "浆果", "番茄", "土豆", "胡萝卜", "啤酒", "面包", "奶酪", "蘑菇", "汤", "蛋糕", "果汁", "沙拉", "米饭", "馒头", "面条", "竹笋", "椰子", "火锅"):
+        return "食物/饮品"
+    if label_has("矿", "锭", "金属", "木材", "煤", "泥", "沙", "砖", "玻璃", "粘土", "皮革", "羊毛", "丝", "骨", "羽毛", "电缆", "电池", "塑料", "螺丝", "电路", "墨水", "虫壳", "爪", "角", "碎片", "粘液"):
+        return "资源/材料"
+    if contains("alien", "dragon", "wyvern", "vivern", "portal_biome"):
+        return "任务/特殊"
+    return "其它"
 
 
 ### 4. 核心内存操作
@@ -1766,7 +1880,9 @@ def scan_all_items(pm, is_v2=False):
 
         category = _categorize_item(name_en)
 
-        slot_key_raw = pm.read_int(slot_addr + OFF_SLOT_IDX)
+        resource_id = pm.read_int(slot_addr + OFF_RESOURCE_ID)
+        if resource_id != i:
+            continue
 
         items.append({
 
@@ -1781,7 +1897,7 @@ def scan_all_items(pm, is_v2=False):
             'dec1': dec1,
 
             'enc1': enc1,
-            'slot_key': slot_key_raw,
+            'slot_key': resource_id,
 
             'category': category,
         })
@@ -1843,6 +1959,33 @@ def modify_item_quantity(pm, slot_addr, new_qty, is_v2=False):
             except Exception:
                 pass
         return False, "修改失败，已回滚：%s" % e
+
+
+def _read_item_quantity_copies(pm_obj, slot_addr, is_v2=False):
+    """Decode both native CraftResource quantity copies.
+
+    The game treats the pair as one value.  Returning both values lets callers
+    reject a stale/torn slot instead of trusting only the primary copy.
+    """
+    if is_v2:
+        first_key = pm_obj.read_int(slot_addr + V2_ELEM_KEY1)
+        first_value = pm_obj.read_int(slot_addr + V2_ELEM_ENC1)
+        second_key = pm_obj.read_int(slot_addr + V2_ELEM_KEY2)
+        second_value = pm_obj.read_int(slot_addr + V2_ELEM_ENC2)
+    else:
+        first_value = pm_obj.read_int(slot_addr + OFF_DEC1)
+        first_key = pm_obj.read_int(slot_addr + OFF_ENC1)
+        second_value = pm_obj.read_int(slot_addr + OFF_DEC2)
+        second_key = pm_obj.read_int(slot_addr + OFF_ENC2)
+    if None in (first_key, first_value, second_key, second_value):
+        raise RuntimeError("物品数量双副本读取不完整")
+    first = (int(first_value) ^ int(first_key)) & 0xFFFFFFFF
+    second = (int(second_value) ^ int(second_key)) & 0xFFFFFFFF
+    if first > 0x7FFFFFFF:
+        first -= 0x100000000
+    if second > 0x7FFFFFFF:
+        second -= 0x100000000
+    return int(first), int(second)
 
 def _try_update_item_display(pm, slot_addr, qty):
     # Display state is game-owned.  Never write to guessed item offsets here:
@@ -1979,7 +2122,9 @@ def scan_shop_data(pm, is_v2=False):
 
             if not ne or len(ne) < 2: continue
 
-            sk = (pm.read_int(sa + OFF_SLOT_IDX)) & 0xFFFF
+            resource_id = pm.read_int(sa + OFF_RESOURCE_ID)
+            if resource_id != i:
+                continue
 
             pr = pm.read_int(sa + OFF_SHOP_PRICE)
             # convert invalid -1 to skip
@@ -2322,7 +2467,8 @@ def _embedded_tech_tree_records():
         parsed = {}
         try:
             for segment in text.replace("\r", "").replace("\n", ";").split(";"):
-                segment = re.sub(r"^\s*level:\d+\|", "", segment.strip())
+                segment = re.sub(r"^[<>!|\s]*", "", segment.strip())
+                segment = re.sub(r"^level:\d+\|", "", segment)
                 segment = re.sub(r"^[<>!|\s]+", "", segment)
                 tokens = re.findall(r"[A-Za-z][A-Za-z0-9_]*", segment)
                 if tokens:
@@ -2343,7 +2489,8 @@ def _parse_tech_tree_file(path, _source=None):
             with open(path, "r", encoding="utf-8-sig") as f:
                 text = f.read()
         for segment in text.replace("\r", "").replace("\n", ";").split(";"):
-            segment = re.sub(r"^\s*level:\d+\|", "", segment.strip())
+            segment = re.sub(r"^[<>!|\s]*", "", segment.strip())
+            segment = re.sub(r"^level:\d+\|", "", segment)
             segment = re.sub(r"^[<>!|\s]+", "", segment)
             tokens = re.findall(r"[A-Za-z][A-Za-z0-9_]*", segment)
             if len(tokens) >= 1:
@@ -2645,6 +2792,10 @@ class Api:
                 # regular warehouse update performs the actual creation.
                 "V1_NATIVE_DWARF_REQUEST_RVA": -0x30,
                 "V1_NATIVE_DWARF_SPAWN_RVA": -0x30,
+                # Recipe::Enable moved independently in the current Steam
+                # executable.  Both profiled entries are verified by their
+                # executable hash and a common function prologue.
+                "RECIPE_ENABLE_RVA": -0x90,
             },
         },
     }
@@ -2710,6 +2861,7 @@ class Api:
             "PET_DIRECT_FACTORY_RVA": 0x5AC950,
             "V1_NATIVE_DWARF_REQUEST_RVA": 0x55B8A0,
             "V1_NATIVE_DWARF_SPAWN_RVA": 0x55A490,
+            "RECIPE_ENABLE_RVA": 0x64F190,
         }
         for name, base in base_values.items():
             setattr(self, name, int(base) + int(deltas.get(name, 0)))
@@ -2763,6 +2915,17 @@ class Api:
     STATUS_NOT_CONNECTED = STATUS_DISCONNECTED
     STATUS_NO_DATA = STATUS_EMPTY
     STATUS_RELOCATION_FAILED = STATUS_STALE
+    STATUS_IDLE = "未开始"
+    STATUS_SCANNING = "扫描中"
+    STATUS_READY = "已完成"
+    SCAN_DEFINITIONS = {
+        "items": "物品",
+        "magic": "魔法",
+        "creatures": "生物",
+        "dwarves": "矮人（生物兼容）",
+        "map": "地图",
+        "recipes": "配方/科技",
+    }
     # Training profiles deliberately only target skills that already exist on a
     # dwarf. Adding/removing a skill record has a different native-vector
     # safety contract and is therefore not included in V1.0 batch writes.
@@ -2932,6 +3095,8 @@ class Api:
     _operation_history_lock = threading.RLock()
     _operation_history = []
     _operation_history_next_id = 1
+    _operation_undo_stack = []
+    _operation_redo_stack = []
     # This is deliberately session-only. A successful same-value readback
     # proves the current process/layout, not every later game restart.
     _stable_baseline_save_readback = None
@@ -3010,6 +3175,17 @@ class Api:
         self._time_controls_scan_running = False
         self._wave_portal_controller = None
         self._wave_portal_lock = threading.RLock()
+        # Player-spell portal duration multiplier controller.  This is kept
+        # separate from the monster-wave portal controller: the former hooks
+        # the duration calculation used by the magic portal spell, while the
+        # latter creates/updates hostile wave portals.
+        self._magic_portal_duration_controller = None
+        self._magic_portal_duration_lock = threading.RLock()
+        # Runtime controllers for the remaining verified v1.11 CT features.
+        # Each entry is located by its live AOB and restored on disconnect.
+        self._ctw_enhancement_controllers = {}
+        self._ctw_enhancement_sites = None
+        self._ctw_enhancement_lock = threading.RLock()
         self._dwarf_population_controller = None
         self._dwarf_population_lock = threading.RLock()
         self._map_cache_signature = None
@@ -3042,6 +3218,8 @@ class Api:
         self._operation_history_lock = threading.RLock()
         self._operation_history = []
         self._operation_history_next_id = 1
+        self._operation_undo_stack = []
+        self._operation_redo_stack = []
         self._stable_baseline_save_readback = None
         self._compatibility_doctor = {"ok": False, "write_ready": False,
                                       "checked_pid": 0, "checks": [], "summary": "尚未检查"}
@@ -3067,6 +3245,86 @@ class Api:
         self._modifier_window = None
         self._window_is_maximized = False
         self._window_close_requested = False
+        self._scan_status_lock = threading.RLock()
+        self._scan_status = self._new_scan_statuses()
+
+    @classmethod
+    def _new_scan_statuses(cls):
+        return {
+            key: {
+                "key": key, "label": label, "state": cls.STATUS_IDLE,
+                "ok": False, "count": None, "cached_count": 0,
+                "error": "尚未开始扫描", "started_at": 0.0,
+                "finished_at": 0.0, "updated_at": time.time(),
+                "duration_ms": None, "generation": 0, "pid": 0,
+            }
+            for key, label in cls.SCAN_DEFINITIONS.items()
+        }
+
+    @staticmethod
+    def _scan_status_time(timestamp):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(timestamp)) if timestamp else ""
+
+    def _scan_mark(self, key, state, count=None, error="", cached_count=None,
+                   started_at=None, finished=False):
+        """Publish one unambiguous scan state while retaining the last count."""
+        if key not in self.SCAN_DEFINITIONS:
+            return {}
+        now = time.time()
+        with self._scan_status_lock:
+            current = dict(self._scan_status.get(key) or {})
+            if started_at is None:
+                started_at = current.get("started_at") or now
+            if cached_count is None:
+                cached_count = current.get("cached_count") or 0
+            if count is not None:
+                cached_count = max(0, int(count))
+            duration = current.get("duration_ms")
+            if finished:
+                duration = max(0, int((now - float(started_at)) * 1000))
+            record = {
+                "key": key, "label": self.SCAN_DEFINITIONS[key],
+                "state": str(state or self.STATUS_FAILED),
+                "ok": str(state) in (self.STATUS_READY, self.STATUS_VERIFIED,
+                                      self.STATUS_EMPTY),
+                "count": (int(count) if count is not None else
+                           (0 if str(state) == self.STATUS_EMPTY else None)),
+                "cached_count": int(cached_count),
+                "error": str(error or ""),
+                "started_at": float(started_at or 0.0),
+                "finished_at": now if finished else float(current.get("finished_at") or 0.0),
+                "updated_at": now, "duration_ms": duration,
+                "generation": int(self._runtime_session_generation),
+                "pid": int(getattr(pm, "process_id", 0) or 0) if connected and pm else 0,
+            }
+            record["started_at_text"] = self._scan_status_time(record["started_at"])
+            record["finished_at_text"] = self._scan_status_time(record["finished_at"])
+            record["updated_at_text"] = self._scan_status_time(record["updated_at"])
+            self._scan_status[key] = record
+            return dict(record)
+
+    def _reset_scan_statuses(self, state=None, error=None):
+        state = state or self.STATUS_IDLE
+        error = error if error is not None else ("尚未连接游戏" if state == self.STATUS_DISCONNECTED else "尚未开始扫描")
+        with self._scan_status_lock:
+            self._scan_status = self._new_scan_statuses()
+        for key in self.SCAN_DEFINITIONS:
+            self._scan_mark(key, state, error=error, finished=False)
+
+    def get_scan_status(self, key=""):
+        """Return the shared status registry used by all scan-capable pages."""
+        with self._scan_status_lock:
+            rows = {name: dict(value) for name, value in self._scan_status.items()}
+        if key:
+            name = str(key).strip().lower()
+            if name not in rows:
+                return {"ok": False, "error": "未知扫描类型：%s" % name,
+                        "available": sorted(rows)}
+            return {"ok": True, "scan": rows[name]}
+        return {"ok": True, "state": "已连接" if connected and pm else self.STATUS_DISCONNECTED,
+                "connected": bool(connected and pm),
+                "pid": int(getattr(pm, "process_id", 0) or 0) if connected and pm else 0,
+                "generation": int(self._runtime_session_generation), "scans": rows}
 
     def _begin_runtime_session(self):
         """Invalidate old workers and allow requests for a new connection."""
@@ -3083,6 +3341,8 @@ class Api:
             self._task_runtime_candidates_generation = self._runtime_session_generation
             self._task_runtime_probe_baselines = {}
             self._stable_baseline_save_readback = None
+            self._reset_scan_statuses(self.STATUS_STALE,
+                                      "游戏连接已重置，旧扫描地址和缓存不再可用")
             return self._runtime_session_generation
 
     def _end_runtime_session(self):
@@ -3100,6 +3360,7 @@ class Api:
             self._task_runtime_candidates_generation = self._runtime_session_generation
             self._task_runtime_probe_baselines = {}
             self._stable_baseline_save_readback = None
+            self._reset_scan_statuses(self.STATUS_DISCONNECTED, "游戏已断开连接")
             return self._runtime_session_generation
 
     @staticmethod
@@ -3141,25 +3402,45 @@ class Api:
                 'readback_ok': bool(readback_ok),
                 'undo_available': bool(readback_ok),
                 'undo_reason': '',
+                'redo_available': False,
+                'redo_reason': '尚未撤销，无法恢复',
                 'runtime_generation': runtime_generation,
                 'runtime_pid': runtime_pid,
                 'meta': self._operation_history_value(meta or {}),
             }
             self._operation_history.append(entry)
+            if entry['undo_available']:
+                self._operation_undo_stack.append(operation_id)
+            # A fresh write establishes a new branch.  Restoring an older
+            # value after this point must never replay a stale redo snapshot.
+            self._operation_redo_stack = []
             overflow = len(self._operation_history) - int(self.OPERATION_HISTORY_LIMIT)
             if overflow > 0:
+                removed = self._operation_history[:overflow]
                 del self._operation_history[:overflow]
+                removed_ids = {int(row.get('id', -1)) for row in removed}
+                self._operation_undo_stack = [item for item in self._operation_undo_stack
+                                              if item not in removed_ids]
+                self._operation_redo_stack = [item for item in self._operation_redo_stack
+                                              if item not in removed_ids]
             return self._operation_history_value(entry)
 
     def _invalidate_runtime_operation_history(self, reason):
         '''Disable undo for live-memory entries when their address session ends.'''
         with self._operation_history_lock:
             for entry in self._operation_history:
-                if entry.get('scope') != 'runtime' or not entry.get('undo_available'):
+                if entry.get('scope') != 'runtime' or not (
+                        entry.get('undo_available') or entry.get('redo_available')):
                     continue
                 entry['state'] = '已失效'
                 entry['undo_available'] = False
                 entry['undo_reason'] = str(reason or '运行时会话已失效')
+                entry['redo_available'] = False
+                entry['redo_reason'] = str(reason or '运行时会话已失效')
+            self._operation_undo_stack = [item for item in self._operation_undo_stack
+                                          if (self._operation_history_entry(item) or {}).get('undo_available')]
+            self._operation_redo_stack = [item for item in self._operation_redo_stack
+                                          if (self._operation_history_entry(item) or {}).get('redo_available')]
 
     def _operation_history_entry(self, operation_id):
         try:
@@ -3177,6 +3458,22 @@ class Api:
         with self._operation_history_lock:
             return [self._operation_history_value(entry)
                     for entry in reversed(self._operation_history)]
+
+    def get_operation_history_state(self):
+        """Return the current one-step undo/redo affordances for the compact UI."""
+        with self._operation_history_lock:
+            def latest_available(stack, key):
+                for operation_id in reversed(stack):
+                    entry = next((row for row in reversed(self._operation_history)
+                                  if int(row.get('id', -1)) == int(operation_id)), None)
+                    if entry and entry.get(key):
+                        return self._operation_history_value(entry)
+                return None
+            return {
+                'undo': latest_available(self._operation_undo_stack, 'undo_available'),
+                'redo': latest_available(self._operation_redo_stack, 'redo_available'),
+                'history_count': len(self._operation_history),
+            }
 
     def confirm_runtime_operation_reentry(self, operation_id):
         """Confirm a runtime operation only after the player reloads the save.
@@ -3256,6 +3553,35 @@ class Api:
                 ok, error = self._verify_magic_snapshot(expected)
                 if not ok:
                     raise RuntimeError(error)
+            elif kind == 'resource_value':
+                resource = str((entry.get('meta') or {}).get('resource') or '')
+                if resource == 'gold':
+                    live = self.read_gold()
+                    if live is None or int(live) != int(expected):
+                        raise RuntimeError('金币读回与记录值不一致')
+                elif resource == 'mana_current':
+                    pair = self._read_mana_pair()
+                    if not pair or not self._mana_close(pair[0], expected):
+                        raise RuntimeError('当前法力读回与记录值不一致')
+                else:
+                    raise RuntimeError('资源记录类型无效')
+            elif kind == 'resource_mana_pair':
+                pair = self._read_mana_pair()
+                if (not isinstance(expected, dict) or not pair or
+                        not self._mana_close(pair[0], expected.get('current')) or
+                        not self._mana_close(pair[1], expected.get('maximum'))):
+                    raise RuntimeError('法力与上限读回与记录值不一致')
+            elif kind == 'resource_xp':
+                live, error = self._read_xp_control_state()
+                if not isinstance(expected, dict) or not live or int(live.get('xp', -1)) != int(expected.get('xp', -2)):
+                    raise RuntimeError(error or '经验读回与记录值不一致')
+            elif kind == 'runtime_item_batch':
+                if not isinstance(expected, dict):
+                    raise RuntimeError('批量物品快照格式无效')
+                self.refresh_items()
+                live_by_name = {str(row.get('name_en')): int(row.get('qty', -1)) for row in item_cache}
+                if any(live_by_name.get(str(name_en)) != int(value) for name_en, value in expected.items()):
+                    raise RuntimeError('至少一项物品数量与记录值不一致')
             else:
                 raise RuntimeError('该操作类型尚不支持重进存档复核')
         except Exception as exc:
@@ -3294,7 +3620,15 @@ class Api:
             entry['verification_note'] = '撤销已完成即时读回；仍需退出并重新进入同一存档后复核。'
             entry['undo_available'] = False
             entry['undo_reason'] = '已成功撤销'
+            entry['redo_available'] = True
+            entry['redo_reason'] = ''
             entry['undone_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
+            operation_id = int(entry.get('id', -1))
+            self._operation_undo_stack = [item for item in self._operation_undo_stack
+                                          if item != operation_id]
+            self._operation_redo_stack = [item for item in self._operation_redo_stack
+                                          if item != operation_id]
+            self._operation_redo_stack.append(operation_id)
         result['operation_id'] = entry.get('id')
         return result
 
@@ -3303,6 +3637,8 @@ class Api:
             entry['state'] = '已失效'
             entry['undo_available'] = False
             entry['undo_reason'] = str(reason or '操作已失效')
+            entry['redo_available'] = False
+            entry['redo_reason'] = str(reason or '操作已失效')
         return {'ok': False, 'error': str(reason or '操作已失效')}
 
     def undo_operation(self, operation_id):
@@ -3369,6 +3705,31 @@ class Api:
                     entry.get('before') or {}, entry.get('after') or {},
                     source='撤销魔法方案', record_history=False)
                 return self._finish_operation_undo(entry, result)
+            if kind == 'resource_value':
+                resource = str((entry.get('meta') or {}).get('resource') or '')
+                if resource == 'gold':
+                    result = self._gold_transaction(
+                        'set', entry.get('before'), '撤销金币操作', False,
+                        expected_current=entry.get('after'))
+                elif resource == 'mana_current':
+                    result = self._mana_control_transaction(
+                        'current', 'set', entry.get('before'), False, '撤销当前法力',
+                        expected_current=entry.get('after'))
+                else:
+                    return self._invalidate_operation(entry, '资源撤销快照类型无效')
+                return self._finish_operation_undo(entry, result)
+            if kind == 'resource_mana_pair':
+                result = self._restore_mana_pair_transaction(
+                    entry.get('before') or {}, entry.get('after') or {}, '撤销法力上限操作')
+                return self._finish_operation_undo(entry, result)
+            if kind == 'resource_xp':
+                before, after = entry.get('before') or {}, entry.get('after') or {}
+                result = self._xp_progress_transaction(
+                    before.get('xp'), '撤销经验进度操作', expected_current=after.get('xp'))
+                return self._finish_operation_undo(entry, result)
+            if kind == 'runtime_item_batch':
+                result = self._restore_item_batch_snapshot(entry, True)
+                return self._finish_operation_undo(entry, result)
             return self._invalidate_operation(entry, '该运行时操作类型不支持撤销')
         if entry.get('scope') != 'offline' or kind not in ('offline_inventory', 'offline_technology'):
             return self._invalidate_operation(entry, '该操作类型不支持撤销')
@@ -3397,6 +3758,144 @@ class Api:
             result = self.confirm_offline_save_edit(
                 slot_key, prepared.get('token'), 'APPLY_OFFLINE_EDIT')
             return self._finish_operation_undo(entry, result)
+
+    def undo_latest_operation(self):
+        """Undo the newest still-valid entry without making the user find it."""
+        with self._operation_history_lock:
+            candidates = list(reversed(self._operation_undo_stack))
+        for operation_id in candidates:
+            entry = self._operation_history_entry(operation_id)
+            if not entry or not entry.get('undo_available'):
+                continue
+            result = self.undo_operation(operation_id)
+            if isinstance(result, dict):
+                result['operation_id'] = operation_id
+            return result
+        return {'ok': False, 'error': '当前没有可撤销的已验证操作'}
+
+    def _finish_operation_redo(self, entry, result):
+        """Mark a restored entry only after its guarded write readbacks."""
+        if not isinstance(result, dict) or not result.get('ok'):
+            return result
+        with self._operation_history_lock:
+            entry['state'] = '已恢复（待重进确认）'
+            entry['verification_state'] = ('pending_reentry'
+                                           if entry.get('scope') == 'runtime'
+                                           else 'not_required')
+            entry['verification_note'] = ('恢复已完成即时读回；仍需退出并重新进入同一存档后复核。'
+                                          if entry.get('scope') == 'runtime' else '')
+            entry['undo_available'] = True
+            entry['undo_reason'] = ''
+            entry['redo_available'] = False
+            entry['redo_reason'] = '已成功恢复'
+            entry['redone_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
+            operation_id = int(entry.get('id', -1))
+            self._operation_redo_stack = [item for item in self._operation_redo_stack
+                                          if item != operation_id]
+            self._operation_undo_stack = [item for item in self._operation_undo_stack
+                                          if item != operation_id]
+            self._operation_undo_stack.append(operation_id)
+        result['operation_id'] = entry.get('id')
+        return result
+
+    def _training_rows_from_operation(self, entry):
+        before_rows = entry.get('before') or []
+        after_by_idx = {int(row.get('idx', -1)): row for row in (entry.get('after') or [])
+                        if isinstance(row, dict)}
+        rows = []
+        for before_row in before_rows:
+            if not isinstance(before_row, dict):
+                return None
+            idx = int(before_row.get('idx', -1))
+            after_row = after_by_idx.get(idx)
+            if not after_row:
+                return None
+            rows.append({
+                'idx': idx, 'name': before_row.get('name') or '',
+                'skills_before': before_row.get('skills') or {},
+                'skills_after': after_row.get('skills') or {},
+                'equipment_before': before_row.get('equipment') or {},
+                'equipment_after': after_row.get('equipment') or {},
+            })
+        return rows
+
+    def redo_operation(self, operation_id):
+        """Restore one undone runtime operation when its reverted value is intact."""
+        entry = self._operation_history_entry(operation_id)
+        if not entry:
+            return {'ok': False, 'error': '未找到操作记录'}
+        if not entry.get('redo_available'):
+            return {'ok': False, 'error': entry.get('redo_reason') or '该操作不能恢复'}
+        if entry.get('scope') != 'runtime':
+            return self._invalidate_operation(entry, '该离线操作暂不支持恢复')
+        if not self._runtime_operation_is_current(entry):
+            return self._invalidate_operation(entry, '游戏连接已变化，旧内存操作不能恢复')
+        target = entry.get('target') or {}
+        kind = str(entry.get('kind') or '')
+        if kind == 'runtime_item_qty':
+            result = self._modify_item_qty_transaction(
+                target.get('item_id'), entry.get('after'),
+                expected_current=entry.get('before'), record_history=False)
+        elif kind == 'dwarf_equipment':
+            result = self.save_dwarf_equipment(
+                target.get('dwarf_index'), entry.get('after'),
+                _expected_current=entry.get('before'), _record_history=False)
+        elif kind == 'dwarf_personal_skill':
+            ok = self._save_dwarf_personal_skills_transaction(
+                target.get('dwarf_index'), entry.get('after'),
+                _expected_current=entry.get('before'), _record_history=False)
+            result = {'ok': bool(ok), 'error': '' if ok else '个人技能已变化或恢复写入未通过读回'}
+        elif kind == 'dwarf_fields':
+            result = self.save_dwarf_fields(
+                target.get('dwarf_index'), entry.get('after'),
+                _expected_current=entry.get('before'), _record_history=False)
+        elif kind == 'dwarf_training_preset':
+            rows = self._training_rows_from_operation(entry)
+            if not rows:
+                return self._invalidate_operation(entry, '培养预设快照格式无效')
+            result = self._restore_dwarf_training_rows(rows, False)
+        elif kind == 'magic_profile':
+            result = self._apply_magic_snapshot_transaction(
+                entry.get('after') or {}, entry.get('before') or {},
+                source='恢复魔法方案', record_history=False)
+        elif kind == 'resource_value':
+            resource = str((entry.get('meta') or {}).get('resource') or '')
+            if resource == 'gold':
+                result = self._gold_transaction(
+                    'set', entry.get('after'), '恢复金币操作', False,
+                    expected_current=entry.get('before'))
+            elif resource == 'mana_current':
+                result = self._mana_control_transaction(
+                    'current', 'set', entry.get('after'), False, '恢复当前法力',
+                    expected_current=entry.get('before'))
+            else:
+                return self._invalidate_operation(entry, '资源恢复快照类型无效')
+        elif kind == 'resource_mana_pair':
+            result = self._restore_mana_pair_transaction(
+                entry.get('after') or {}, entry.get('before') or {}, '恢复法力上限操作')
+        elif kind == 'resource_xp':
+            before, after = entry.get('before') or {}, entry.get('after') or {}
+            result = self._xp_progress_transaction(
+                after.get('xp'), '恢复经验进度操作', expected_current=before.get('xp'))
+        elif kind == 'runtime_item_batch':
+            result = self._restore_item_batch_snapshot(entry, False)
+        else:
+            return self._invalidate_operation(entry, '该运行时操作类型不支持恢复')
+        return self._finish_operation_redo(entry, result)
+
+    def redo_latest_operation(self):
+        """Restore the newest operation that was successfully undone."""
+        with self._operation_history_lock:
+            candidates = list(reversed(self._operation_redo_stack))
+        for operation_id in candidates:
+            entry = self._operation_history_entry(operation_id)
+            if not entry or not entry.get('redo_available'):
+                continue
+            result = self.redo_operation(operation_id)
+            if isinstance(result, dict):
+                result['operation_id'] = operation_id
+            return result
+        return {'ok': False, 'error': '当前没有可恢复的已撤销操作'}
 
     def _spawn_runtime_worker(self, target, args=(), name="ctw-worker"):
         """Register a short-lived runtime worker and remove it on exit."""
@@ -4977,6 +5476,22 @@ class Api:
     LEVEL_CONFIG_HUMIDITY_OFF = 0x2A0
     LEVEL_CONFIG_LANDSCAPE_OFF = 0x2B8
     LEVEL_CONFIG_TEMPERATURE_OFF = 0x2D0
+    # Runtime precipitation is owned by the Weather singleton, not by the
+    # world-generation humidity string above.  These RVAs and field offsets
+    # are verified against the current Steam executable's PDB and live
+    # Weather::IsRain / Weather::Update code paths.  They are read-only.
+    WEATHER_SINGLETON_RVA = 0xDC3F60
+    WEATHER_PRIMARY_VTABLE_RVA = 0xBD7AC4
+    WEATHER_SECONDARY_VTABLE_RVA = 0xBD7ACC
+    WEATHER_PRECIPITATION_OFF = 0x14
+    WEATHER_LIGHTNING_ACTIVE_RVA = 0xDE1070
+    WEATHER_LIGHTNING_TIMER_RVA = 0xDE1074
+    WEATHER_PRECIPITATION_LABELS = {
+        0: "无降水",
+        1: "普通降水",
+        2: "中等降水",
+        3: "强降水",
+    }
     LEVEL_CONFIG_NAME_OFF = 0x318
     LEVEL_CONFIG_DIFFICULTY_OFF = 0x330
 
@@ -5113,14 +5628,19 @@ class Api:
         """Read the small, read-only snapshot used by the overview homepage."""
         if not connected or not pm:
             return {"ok": False, "state": self.STATUS_DISCONNECTED,
+                    "environment": self.get_environment_state().get("weather", {}),
+                    "events": self._overview_event_state(),
                     "error": "请先连接游戏并进入已载入的地图"}
         details, error = self._read_level_config_overview()
+        environment = self.get_environment_state().get("weather", {})
         game_version = self.get_game_version(pm.process_id)
         response = {
             "ok": details is not None,
             "state": self.STATUS_VERIFIED if details else self.STATUS_STALE,
             "game_version": game_version,
             "world": details or {},
+            "environment": environment,
+            "events": self._overview_event_state(),
             "error": error,
             "day_count": None,
             "time_state": "读取中",
@@ -5132,6 +5652,93 @@ class Api:
         elif time_state.get("error"):
             response["time_state"] = time_state.get("error")
         return response
+
+    def get_environment_state(self):
+        """Read the compact, verified live environment snapshot for the UI.
+
+        This intentionally does not invoke the broader world-diagnostics
+        reader: the overview and the basic-page environment panel only need
+        Weather's live precipitation and lightning state.
+        """
+        if not connected or not pm:
+            return {"ok": False, "read_only": True,
+                    "weather": {"verification": self.STATUS_UNSUPPORTED,
+                                "state": "未连接游戏",
+                                "reason": "请连接游戏并进入已载入的地图后刷新。"}}
+        try:
+            module_base = int(base_addr or get_base())
+        except Exception:
+            module_base = 0
+        if not module_base:
+            return {"ok": False, "read_only": True,
+                    "weather": {"verification": self.STATUS_UNSUPPORTED,
+                                "state": "天气模块未定位",
+                                "reason": "未能读取 CraftWorld.exe 基址。"}}
+        weather = self._weather_runtime_state(module_base)
+        return {"ok": weather.get("verification") == self.STATUS_VERIFIED,
+                "read_only": True, "weather": weather}
+
+    def _overview_event_state(self):
+        """Return the small verified event summary shown on the homepage.
+
+        The overview intentionally reads only Pandora's cached runtime object
+        and the wave manager.  Task scans and other broad diagnostics remain
+        user-triggered in the detailed diagnostics dialog.
+        """
+        unavailable = lambda state, reason: {
+            "verification": self.STATUS_UNSUPPORTED, "state": state, "reason": reason,
+        }
+        result = {
+            "read_only": True,
+            "pandora": unavailable("未连接游戏", "请连接游戏并进入已载入的地图后读取。"),
+            "waves": unavailable("未连接游戏", "请连接游戏并进入已载入的地图后读取。"),
+        }
+        if not connected or not pm:
+            return result
+        try:
+            module_base = int(base_addr or get_base())
+        except Exception:
+            module_base = 0
+        try:
+            status, error = self._pandora_runtime_state(False)
+            if status:
+                chest_count = int(status.get("chest_count") or 0)
+                exists = bool(status.get("exists"))
+                result["pandora"] = {
+                    "verification": self.STATUS_VERIFIED,
+                    "state": "地图内有潘多拉盒子" if exists else "当前未出现潘多拉盒子",
+                    "detail": ("当前 %d 个盒子" % chest_count) if exists else "生成器已就绪",
+                    "chest_count": chest_count,
+                    "spawn_timer_seconds": float(status.get("timer") or 0.0),
+                    "reason": error or "已按已验证的潘多拉生成器与盒子对象读取。",
+                }
+            else:
+                result["pandora"] = {"verification": self.STATUS_STALE,
+                                     "state": "潘多拉状态待确认",
+                                     "reason": error or "未能唯一定位潘多拉生成器。"}
+        except Exception as exc:
+            result["pandora"] = {"verification": self.STATUS_FAILED,
+                                 "state": "潘多拉状态读取失败", "reason": str(exc)}
+        try:
+            wave = self._wave_portal_status(module_base) if module_base else None
+            enabled = int((wave or {}).get("enabled", -1))
+            portals = int((wave or {}).get("portals", 0))
+            if enabled not in (0, 1):
+                result["waves"] = unavailable("怪物波次管理器未准备好", "未找到可信的当前地图波次管理器。")
+            elif portals > 0:
+                result["waves"] = {"verification": self.STATUS_VERIFIED,
+                                   "state": "红门活动中", "detail": "当前 %d 扇红门" % portals,
+                                   "portal_count": portals,
+                                   "reason": "已从波次管理器的已验证门对象向量读取。"}
+            else:
+                result["waves"] = {"verification": self.STATUS_VERIFIED,
+                                   "state": "当前无红门", "detail": "波次管理器已就绪",
+                                   "portal_count": 0,
+                                   "reason": "已从波次管理器的已验证门对象向量读取。"}
+        except Exception as exc:
+            result["waves"] = {"verification": self.STATUS_FAILED,
+                               "state": "红门状态读取失败", "reason": str(exc)}
+        return result
 
     def list_processes(self):
         """列出所有 CraftWorld.exe 进程"""
@@ -5181,6 +5788,8 @@ class Api:
         self._restore_pet_limit_override_internal()
         self._dispose_dwarf_population_controller()
         self._dispose_wave_portal_controller()
+        self._dispose_magic_portal_duration_controller()
+        self._dispose_ctw_enhancement_controllers()
         self._v2_cache = None
         self._other_feature_profile_cache = {"pid": 0, "exe_path": "", "profile": None}
         self._skill_base_cache = None
@@ -5218,6 +5827,18 @@ class Api:
         self._load_dwarf_names()
         self._load_item_config()
         global pm, connected, dwarf_cache, item_cache
+        # Object and slot addresses belong to one exact game process. Clear
+        # them before opening another process so a failed reconnect cannot
+        # leave old data available to an unrelated write or refresh path.
+        _replace_dwarf_cache([])
+        item_cache = []
+        pm = None
+        connected = False
+        self._recipe_scanned = False
+        self._recipe_cache = {}
+        self._recipe_scan_error = "游戏连接已重置，待重新扫描"
+        _set_cached_read_state("dwarves", self.STATUS_STALE, "游戏连接已重置，待重新扫描")
+        _set_cached_read_state("items", self.STATUS_STALE, "游戏连接已重置，待重新扫描")
         try:
             if pid and pid > 0:
                 _diagnostic("Connecting to PID:", pid)
@@ -5229,6 +5850,7 @@ class Api:
                 # Never try to repair executable bytes in a running process.
                 # A full game restart restores the clean image safely.
                 pm = None; connected = False; dwarf_cache = []; item_cache = []
+                self._reset_scan_statuses(self.STATUS_DISCONNECTED, "连接被安全检查阻止")
                 return {"success":False,"error":"检测到旧版修改器遗留的存档代码补丁；请完全退出并重新启动游戏后再连接"}
             native_layout = self._apply_v1_native_layout()
             # Start the independent DayTime locator before roster/item reads.
@@ -5283,6 +5905,8 @@ class Api:
         self._clear_timer_locks()
         self._dispose_dwarf_population_controller()
         self._dispose_wave_portal_controller()
+        self._dispose_magic_portal_duration_controller()
+        self._dispose_ctw_enhancement_controllers()
         self._v2_cache = None
         self._v1_native_layout = {"key": "unknown", "label": "未收录版本",
                                   "recognized": False, "sha256": "", "error": "已断开游戏"}
@@ -5338,6 +5962,7 @@ class Api:
         pm=None;connected=False;dwarf_cache=[];item_cache=[]
         _set_cached_read_state("dwarves", self.STATUS_DISCONNECTED, "已断开游戏连接")
         _set_cached_read_state("items", self.STATUS_DISCONNECTED, "已断开游戏连接")
+        self._reset_scan_statuses(self.STATUS_DISCONNECTED, "已断开游戏连接")
         return True
 
 
@@ -5489,6 +6114,7 @@ class Api:
                     pass
                 item["live_native_room"] = "native_record_index" in item
                 for key in ("native_anchor_col", "native_anchor_row", "bounds_source",
+                            "native_float_bounds", "template_candidates",
                             "mask_origin_col", "mask_origin_row", "mask_width",
                             "mask_height", "occupied_cells", "mask_source",
                             "mask_confidence", "occupied_bounds"):
@@ -5513,6 +6139,63 @@ class Api:
             except (AttributeError, TypeError, ValueError, OverflowError):
                 continue
         return clean[:96]
+
+    def _native_room_template_candidates(self, width, height):
+        """Return resource names whose native header has the same extent.
+
+        UnderRoom does not retain the source filename.  Matching dimensions
+        is useful evidence for the next contour-analysis pass, but it is not
+        strong enough to name a live room by itself, so callers must expose
+        the result as candidates rather than as an identified template.
+        """
+        try:
+            width, height = int(width), int(height)
+        except (TypeError, ValueError, OverflowError):
+            return []
+        if width < 1 or height < 1:
+            return []
+        root = os.path.join(GAME_ROOT, "Levels")
+        cache = getattr(self, "_native_template_dimension_cache", {}) or {}
+        if cache.get("root") != root:
+            by_size = {}
+            try:
+                for entry in os.scandir(root):
+                    if not entry.is_file() or not entry.name.lower().endswith(".map"):
+                        continue
+                    try:
+                        with open(entry.path, "rb") as handle:
+                            header = handle.read(32)
+                        if len(header) != 32:
+                            continue
+                        words = struct.unpack("<8I", header)
+                        if words[0] == 617:
+                            item_width, item_height = int(words[1]), int(words[2])
+                        elif words[0] == 616:
+                            item_width, item_height = int(words[3]), int(words[4])
+                        else:
+                            continue
+                        if 1 <= item_width <= 400 and 1 <= item_height <= 400:
+                            by_size.setdefault((item_width, item_height), []).append(entry.name)
+                    except (OSError, struct.error, ValueError, OverflowError):
+                        continue
+            except OSError:
+                by_size = {}
+            cache = {"root": root, "by_size": by_size}
+            self._native_template_dimension_cache = cache
+        matches = list((cache.get("by_size") or {}).get((width, height), ()))
+        # Packaged builds can still show a diagnostic candidate list when the
+        # installed Levels directory is unavailable.  Do not mix this older
+        # snapshot with verified local headers when the latter were readable.
+        if not matches and not cache.get("by_size"):
+            for entry in EMBEDDED_STRUCTURE_INDEX.values():
+                try:
+                    filename = os.path.basename(str(entry[0] or ""))
+                    if (filename and int(entry[1]) == width and int(entry[2]) == height
+                            and filename.lower().endswith(".map")):
+                        matches.append(filename)
+                except (IndexError, TypeError, ValueError, OverflowError):
+                    continue
+        return sorted(set(matches), key=str.lower)[:32]
 
     def _read_native_room_records(self):
         """Read the live World::UnderRoom vector without touching map tiles.
@@ -5575,9 +6258,32 @@ class Api:
                     continue
                 col = center_col - (width // 2)
                 row = center_row - (height // 2)
+                # The following four floats are a second, independently
+                # observed bounds representation.  Convert half-cell edges
+                # to the covered integer cells only when they agree with the
+                # native width/height; otherwise retain the centre-derived
+                # rectangle and mark the bounds as unavailable.
+                bounds_source = "native-room-centre-size"
+                bounds = None
+                try:
+                    left_f, top_f, right_f, bottom_f = struct.unpack_from(
+                        "<4f", raw, offset + 0x14)
+                    bound_col = int(math.ceil(left_f - 1e-5))
+                    bound_row = int(math.ceil(top_f - 1e-5))
+                    bound_right = int(math.ceil(right_f - 1e-5))
+                    bound_bottom = int(math.ceil(bottom_f - 1e-5))
+                    if (math.isfinite(left_f) and math.isfinite(top_f)
+                            and math.isfinite(right_f) and math.isfinite(bottom_f)
+                            and bound_right - bound_col == width
+                            and bound_bottom - bound_row == height):
+                        col, row = bound_col, bound_row
+                        bounds = [left_f, top_f, right_f, bottom_f]
+                        bounds_source = "native-room-float-bounds"
+                except (struct.error, TypeError, ValueError, OverflowError):
+                    pass
                 if col < 0 or row < 0 or col + width > int(map_width) or row + height > int(map_height):
                     continue
-                records.append({
+                item = {
                     "file": "native_room_%03d" % index,
                     "row": row,
                     "col": col,
@@ -5589,8 +6295,12 @@ class Api:
                     "record_index": index,
                     "native_anchor_col": center_col,
                     "native_anchor_row": center_row,
-                    "bounds_source": "native-room-centre-size",
-                })
+                    "bounds_source": bounds_source,
+                    "template_candidates": self._native_room_template_candidates(width, height),
+                }
+                if bounds is not None:
+                    item["native_float_bounds"] = bounds
+                records.append(item)
             # Enrich each native record with a conservative, irregular mask.
             # This is display/deletion evidence only; failure to derive one is
             # safe and leaves the native record visible without enabling a
@@ -5929,6 +6639,31 @@ class Api:
                     "error": "方格地图读取失败：%s" % exc}
 
     def map_scan(self):
+        """Read the complete map and publish its result to the scan center."""
+        scan_started = time.time()
+        self._scan_mark("map", self.STATUS_SCANNING,
+                        cached_count=0, started_at=scan_started)
+        try:
+            result = self._map_scan_impl()
+        except Exception as exc:
+            result = {"ok": False, "state": self.STATUS_STALE,
+                      "error": "地图扫描异常：%s" % exc}
+        if result.get("ok"):
+            width, height = result.get("width"), result.get("height")
+            count = (int(width) * int(height)
+                     if width is not None and height is not None else None)
+            self._scan_mark("map", self.STATUS_READY, count=count,
+                            cached_count=count or 0, started_at=scan_started,
+                            finished=True)
+        else:
+            state = result.get("state") or self.STATUS_STALE
+            if state == self.STATUS_VERIFIED:
+                state = self.STATUS_READY
+            self._scan_mark("map", state, error=result.get("error") or "地图扫描失败",
+                            cached_count=0, started_at=scan_started, finished=True)
+        return result
+
+    def _map_scan_impl(self):
         global pm, connected
         try:
             r = self._map_resolve()
@@ -9205,7 +9940,8 @@ class Api:
             self._gold_economy_state["enabled"] = False
             self._gold_economy_state["generation"] = int(self._gold_economy_state.get("generation", 0)) + 1
 
-    def _gold_transaction(self, operation, value=None, source="手动金币操作", remember_before=True):
+    def _gold_transaction(self, operation, value=None, source="手动金币操作", remember_before=True,
+                          expected_current=None):
         """Pause once, resolve from the live amount, write, and immediately read back."""
         if not connected or not pm:
             return {"ok": False, "error": "请先连接游戏"}
@@ -9227,6 +9963,8 @@ class Api:
                 if raw_before is None:
                     return {"ok": False, "error": "金币对象未读取到，未写入"}
                 before = int(raw_before)
+                if expected_current is not None and before != int(expected_current):
+                    return {"ok": False, "error": "金币已被游戏或其它操作改变，拒绝覆盖"}
                 op = str(operation or "").lower()
                 if op == "set":
                     target = int(requested)
@@ -9270,7 +10008,15 @@ class Api:
         """Immediate set/add/ratio/restore actions used by the economy panel."""
         labels = {"set": "设置金币", "add": "增减金币", "multiply": "金币倍率",
                   "percent": "金币百分比", "restore": "恢复本次操作前金币"}
-        return self._gold_transaction(operation, value, labels.get(str(operation or "").lower(), "金币操作"), True)
+        result = self._gold_transaction(operation, value, labels.get(str(operation or "").lower(), "金币操作"), True)
+        if result.get("ok") and result.get("changed") and result.get("before") is not None:
+            generation, pm_obj = self._runtime_lock_worker_context()
+            history = self._record_operation(
+                "resource_value", "runtime", {"resource": "金币"}, "金币",
+                result.get("before"), result.get("after"), True, generation,
+                getattr(pm_obj, "process_id", None), {"resource": "gold"})
+            result["operation_id"] = history.get("id")
+        return result
 
     def _gold_economy_enforce_once(self, source="低频保底检查"):
         with self._gold_economy_guard:
@@ -9518,7 +10264,8 @@ class Api:
     def _mana_close(left, right):
         return abs(float(left) - float(right)) <= 0.11
 
-    def _mana_control_transaction(self, kind, operation, value=None, sync_current=False, source="法力操作"):
+    def _mana_control_transaction(self, kind, operation, value=None, sync_current=False, source="法力操作",
+                                  expected_current=None):
         if not connected or not pm:
             return {"ok": False, "error": "请先连接游戏"}
         try:
@@ -9539,6 +10286,13 @@ class Api:
                 if not before_pair:
                     return {"ok": False, "error": "法力对象未读取到，未写入"}
                 before_current, before_max = before_pair
+                if expected_current is not None:
+                    try:
+                        matches = self._mana_close(before_current, expected_current)
+                    except (TypeError, ValueError):
+                        matches = False
+                    if not matches:
+                        return {"ok": False, "error": "当前法力已被游戏或其它操作改变，拒绝覆盖"}
                 op = str(operation or "").lower()
                 if kind == "current":
                     if op == "set": target = requested
@@ -9587,13 +10341,74 @@ class Api:
     def mana_apply_operation(self, operation, value=None):
         labels = {"set": "设置当前法力", "add": "增减当前法力", "percent": "按上限百分比设置法力",
                   "fill": "一键满蓝", "zero": "当前法力归零"}
-        return self._mana_control_transaction("current", operation, value, False,
-                                              labels.get(str(operation or "").lower(), "当前法力操作"))
+        result = self._mana_control_transaction("current", operation, value, False,
+                                                labels.get(str(operation or "").lower(), "当前法力操作"))
+        if result.get("ok") and result.get("changed"):
+            generation, pm_obj = self._runtime_lock_worker_context()
+            history = self._record_operation(
+                "resource_value", "runtime", {"resource": "当前法力"}, "当前法力",
+                result.get("before_current"), result.get("current"), True, generation,
+                getattr(pm_obj, "process_id", None), {"resource": "mana_current"})
+            result["operation_id"] = history.get("id")
+        return result
 
     def mana_apply_max_operation(self, operation, value=None, sync_current=False):
         labels = {"set": "设置法力上限", "add": "增减法力上限", "multiply": "法力上限倍率"}
-        return self._mana_control_transaction("maximum", operation, value, bool(sync_current),
-                                              labels.get(str(operation or "").lower(), "法力上限操作"))
+        result = self._mana_control_transaction("maximum", operation, value, bool(sync_current),
+                                                labels.get(str(operation or "").lower(), "法力上限操作"))
+        if result.get("ok") and result.get("changed"):
+            generation, pm_obj = self._runtime_lock_worker_context()
+            history = self._record_operation(
+                "resource_mana_pair", "runtime", {"resource": "法力上限"}, "法力与上限",
+                {"current": result.get("before_current"), "maximum": result.get("before_max")},
+                {"current": result.get("current"), "maximum": result.get("maximum")}, True,
+                generation, getattr(pm_obj, "process_id", None), {"resource": "mana_pair"})
+            result["operation_id"] = history.get("id")
+        return result
+
+    def _restore_mana_pair_transaction(self, target_pair, expected_pair, source="恢复法力状态"):
+        """Restore current mana and its cap together, guarded by both live values."""
+        try:
+            target_current = float((target_pair or {}).get("current"))
+            target_max = float((target_pair or {}).get("maximum"))
+            expected_current = float((expected_pair or {}).get("current"))
+            expected_max = float((expected_pair or {}).get("maximum"))
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "error": "法力恢复快照格式无效"}
+        if (not all(math.isfinite(value) for value in (target_current, target_max, expected_current, expected_max)) or
+                target_current < 0 or target_max <= 0 or target_current > target_max or
+                target_max > self.MANA_CONTROL_MAX):
+            return {"ok": False, "error": "法力恢复快照数值无效"}
+        if not connected or not pm:
+            return {"ok": False, "error": "请先连接游戏"}
+        with self._memory_write_lock:
+            generation, pm_obj = self._runtime_lock_worker_context()
+            if not self._runtime_session_current(generation, pm_obj):
+                return {"ok": False, "error": "游戏连接已失效，请重新连接"}
+            hnd = self._suspend(pm_obj.process_id)
+            if not hnd:
+                return {"ok": False, "error": "无法暂停游戏以安全恢复法力"}
+            try:
+                before_pair = self._read_mana_pair()
+                if (not before_pair or not self._mana_close(before_pair[0], expected_current) or
+                        not self._mana_close(before_pair[1], expected_max)):
+                    return {"ok": False, "error": "法力已被游戏或其它操作改变，拒绝覆盖"}
+                if not self.write_mana_max(target_max):
+                    return {"ok": False, "error": "法力上限恢复写入失败"}
+                if not self.write_mana(target_current):
+                    self.write_mana_max(before_pair[1])
+                    return {"ok": False, "error": "当前法力恢复写入失败，已恢复原上限"}
+                after_pair = self._read_mana_pair()
+                if (not after_pair or not self._mana_close(after_pair[0], target_current) or
+                        not self._mana_close(after_pair[1], target_max)):
+                    self.write_mana_max(before_pair[1])
+                    self.write_mana(before_pair[0])
+                    return {"ok": False, "error": "法力恢复读回不一致，已尝试回滚"}
+                return {"ok": True, "changed": True, "before": {"current": before_pair[0], "maximum": before_pair[1]},
+                        "after": {"current": after_pair[0], "maximum": after_pair[1]}, "readback_ok": True,
+                        "source": source}
+            finally:
+                self._resume(hnd)
 
     def _stop_mana_reserve_runtime(self):
         with self._mana_reserve_guard:
@@ -9844,7 +10659,7 @@ class Api:
         except Exception as exc:
             return state, "等级表读取失败：%s" % exc
 
-    def _xp_progress_transaction(self, target_xp, source):
+    def _xp_progress_transaction(self, target_xp, source, expected_current=None):
         try:
             target_xp = int(target_xp)
         except (TypeError, ValueError, OverflowError):
@@ -9864,6 +10679,8 @@ class Api:
                 before, error = self._read_xp_control_state()
                 if not before:
                     return {"ok": False, "error": error}
+                if expected_current is not None and int(before["xp"]) != int(expected_current):
+                    return {"ok": False, "error": "经验已被游戏或其它操作改变，拒绝覆盖"}
                 if int(before["xp"]) == target_xp:
                     return {"ok": True, "changed": False, "before": before, "after": before,
                             "message": "经验无需变化"}
@@ -10017,6 +10834,14 @@ class Api:
                 result["note"] = result.get("message") or "已走游戏原生经验结算流程。"
             else:
                 result["note"] = "当前等级内的进度/降级操作按安全事务写入经验存储值；它不会伪装成原生升级。"
+            if (result.get("changed") and not result.get("native") and not result.get("queued") and
+                    result.get("before") and result.get("after")):
+                generation, pm_obj = self._runtime_lock_worker_context()
+                history = self._record_operation(
+                    "resource_xp", "runtime", {"resource": "经验"}, "经验",
+                    result.get("before"), result.get("after"), True, generation,
+                    getattr(pm_obj, "process_id", None), {"resource": "xp"})
+                result["operation_id"] = history.get("id")
         return result
 
     def get_xp_control_state(self):
@@ -11076,6 +11901,15 @@ class Api:
     RECIPE_QUEUE_RESULT_OFF = 0x178
     RECIPE_VECTOR_EMPLACE_RVA = 0x342480
     RECIPE_VECTOR_EMPLACE_PREFIX = b"\x55\x8B\xEC\x83\xEC\x0C\x8B\x45\x08\x56\x8B\xF1"
+    # A single-recipe unlock is dispatched through Recipe::Enable(true) on
+    # the continuously running game thread.  The native routine updates the
+    # Enabled byte and performs the game's DLC/technology side effects.
+    RECIPE_UNLOCK_QUEUE_REQUEST_OFF = 0x1A0
+    RECIPE_UNLOCK_QUEUE_ADDRESS_OFF = 0x1A4
+    RECIPE_UNLOCK_QUEUE_RESULT_OFF = 0x1A8
+    RECIPE_UNLOCK_QUEUE_BEFORE_OFF = 0x1AC
+    RECIPE_ENABLE_RVA = 0x64F190
+    RECIPE_ENABLE_PREFIX = b"\x55\x8B\xEC\x83\xEC\x14\x53\x8A\x5D\x08\x56\x8B\xF1"
     # Personal dwarf skills live in a 0x2C-record vector at Worker+0x888.
     # Removal is a bounded POD erase, while additions use Worker's own native
     # skill API on the game update thread.  Do not call the neighbouring vector
@@ -11637,73 +12471,124 @@ class Api:
         0xBB8A78: {"name": "小龙", "id": "little_dragon", "category": "monster"},
         0xB9E71C: {"name": "眼魔", "id": "beholder", "category": "monster"},
         0xBC9C1C: {"name": "老鼠", "id": "rat", "category": "monster"},
+        0xBB2140: {"name": "哥布林", "id": "goblin", "category": "monster"},
+        0xBB4E7C: {"name": "小鬼宠物", "id": "imp_pet", "category": "pet"},
+        # Highland DLC mountain creatures use the shared BaseMob vtable.
+        # Their native creature id is read from the complete object at +0x5C.
+        0xB9BBF0: {"name": "通用生物（待识别）", "id": "base_mob", "category": "monster"},
+        0xBB7430: {"name": "兽人首领", "id": "level_boss_orc", "category": "monster"},
+        0xBD5BDC: {"name": "巨魔", "id": "troll", "category": "monster"},
         0xBBD338: {"name": "主仓库（内部对象）", "category": "skip"},
         0xBDA1B8: {"name": "矮人（Worker，已由矮人数组读取）", "category": "skip"},
+    }
+    V1_RUNTIME_CREATURE_NAMES = {
+        "goblin_mountain_worker": ("山地哥布林工人", "goblin_mountain_worker", "monster"),
+        "orc_mountain_archer": ("山地兽人弓箭手", "orc_mountain_archer", "monster"),
+        "orc_mountain_warrior": ("山地兽人战士", "orc_mountain_warrior", "monster"),
+        "dark_elf_swordsman": ("黑暗精灵剑士", "dark_elf_swordsman", "monster"),
+        "dwarf_fortress_bow": ("要塞矮人弓手", "dwarf_fortress_bow", "other"),
+        "dwarf_fortress_bow_female": ("要塞矮人女弓手", "dwarf_fortress_bow_female", "other"),
+        "dwarf_fortress_female": ("要塞女矮人", "dwarf_fortress_female", "other"),
+        "dwarf_fortress_sword": ("要塞矮人剑士", "dwarf_fortress_sword", "other"),
+        "dwarf_fortress_sword_female": ("要塞矮人女剑士", "dwarf_fortress_sword_female", "other"),
+        "dwarf_peasant_female": ("矮人女农民", "dwarf_peasant_female", "other"),
+        "ww_lizard_priest": ("世界遗迹蜥蜴祭司", "ww_lizard_priest", "monster"),
+        "ww_lizard_warrior": ("世界遗迹蜥蜴战士", "ww_lizard_warrior", "monster"),
+        "ww_lizard_warrior_stage2": ("世界遗迹蜥蜴战士（二阶段）", "ww_lizard_warrior_stage2", "monster"),
+        "ww_lizard_warrior_stage3": ("世界遗迹蜥蜴战士（三阶段）", "ww_lizard_warrior_stage3", "monster"),
+        "ww_lizard_worker": ("世界遗迹蜥蜴工人", "ww_lizard_worker", "monster"),
+        "ww_lizard_worker_stage2": ("世界遗迹蜥蜴工人（二阶段）", "ww_lizard_worker_stage2", "monster"),
+        "ww_lizard_worker_stage3": ("世界遗迹蜥蜴工人（三阶段）", "ww_lizard_worker_stage3", "monster"),
+        "ww_shield_beetle": ("盾甲甲虫", "ww_shield_beetle", "monster"),
+        "ww_shield_beetle_tail": ("盾甲甲虫尾部", "ww_shield_beetle_tail", "monster"),
+        "ww_bee": ("世界遗迹蜜蜂", "ww_bee", "monster"),
+        "ww_bullet": ("射手甲虫", "ww_bullet", "monster"),
+        "ww_mammoth": ("猛犀甲虫", "ww_mammoth", "monster"),
+        "ww_mimic": ("模仿者", "ww_mimic", "monster"),
+        "ww_mosquito": ("巨型蚊子", "ww_mosquito", "monster"),
+        "ww_sea_dragon": ("海龙", "ww_sea_dragon", "monster"),
+        "ww_toothy": ("齿兽", "ww_toothy", "monster"),
+        "ww_warrior": ("犀牛甲虫", "ww_warrior", "monster"),
+        "ww_lizard_priest_stage2": ("祭司蜥蜴人（二阶段）", "ww_lizard_priest_stage2", "monster"),
+        "ww_lizard_priest_stage3": ("祭司蜥蜴人（三阶段）", "ww_lizard_priest_stage3", "monster"),
+        "dark_gargoyle": ("黑暗石像鬼", "dark_gargoyle", "monster"),
+        "rage_dark_elf_man": ("狂暴黑暗精灵", "rage_dark_elf_man", "monster"),
+        "rage_dark_elf_woman": ("狂暴黑暗精灵女性", "rage_dark_elf_woman", "monster"),
+        "rage_dark_elf_swordsman": ("狂暴黑暗精灵剑士", "rage_dark_elf_swordsman", "monster"),
+        "elven_mage_kozel_mods": ("精灵法师（Kozel）", "elven_mage_kozel_mods", "monster"),
+        "tf_skeleton": ("要塞骷髅", "tf_skeleton", "monster"),
+        "tf_zombie": ("要塞僵尸", "tf_zombie", "monster"),
+        "alien_drone": ("外星无人机", "alien_drone", "monster"),
+        "alien_explorer": ("外星探索者", "alien_explorer", "monster"),
+        "alien_warrior": ("外星战士", "alien_warrior", "monster"),
+        "elven_mage": ("精灵法师", "elven_mage", "monster"),
+        "dwarf_tick": ("可怕的扁虱", "dwarf_tick", "monster"),
+        "reinforced_tick": ("强化扁虱", "reinforced_tick", "monster"),
+        "ww_balista_tick": ("强化扁虱", "ww_balista_tick", "monster"),
+        "ww_wood_tick": ("强化扁虱", "ww_wood_tick", "monster"),
+    }
+    # Two Fortresses DLC leaves BaseMob's saved-name field empty for several
+    # base variants.  These tuples combine the definition maximum health with
+    # four stable native fields returned by BaseMob's clan/group/id accessors.
+    V1_BASE_MOB_SIGNATURE_NAMES = {
+        (3, 2, 2, 1, 0x8C3E): ("要塞骷髅", "tf_skeleton", "monster"),
+        (7, 2, 2, 1, 0x8C3E): ("要塞僵尸", "tf_zombie", "monster"),
+        (15, 2, 2, 1, 0x8C3E): ("要塞僵尸首领", "tf_zombie_boss", "monster"),
+        (20, 2, 2, 1, 0x8C3E): ("黑暗精灵", "dark_elf_man", "monster"),
+        (20, 2, 2, 1, 0x0C3F): ("黑暗石像鬼", "dark_gargoyle", "monster"),
+        (30, 2, 2, 1, 0x8C3E): ("要塞眼魔", "tf_beholder", "monster"),
+        (5, 8, 4, 0xFFFFFFFF, 0x40): ("矮人农民", "dwarf_peasant", "other"),
+        (30, 8, 1, 0xFFFFFFFF, 0x40): ("要塞矮人", "dwarf_fortress", "other"),
     }
     # EnemyBase 子类中已在当前 Steam 版实机对照过的世界位置字段。
     # 它只能在坐标同时落入当前地图世界边界时使用；EnemyManager 会暂留
     # 已死亡、尚未落地或正在回收的对象，这些对象常在该字段留下 0、-2.98
     # 或无意义浮点，绝不能把它们显示成地图坐标。
-    CREATURE_WORLD_X_OFF = 0x424
-    CREATURE_WORLD_Y_OFF = 0x428
+    # The EnemyManager entry for standard Creature derivatives is the
+    # BattleEntity subobject at complete-object +0x568.  The authoritative
+    # world position is written by BaseMob::SetPositionCell at complete
+    # object +0x428/+0x42C, therefore it is -0x140/-0x13C from the manager
+    # entry.  Keep these as signed offsets; the old +0x424/+0x428 pair was a
+    # different cache and produced plausible-looking but incorrect points.
+    CREATURE_WORLD_X_OFF = 0x428
+    CREATURE_WORLD_Y_OFF = 0x42C
+    CREATURE_OBJECT_BASE_DELTA = -0x568
     # Some Creature derivatives keep the authoritative transform inside a
     # type-specific render/state block rather than EnemyBase's common pair.
     # Each entry is only added after its X/Y values have been checked against
     # the loaded map dimensions in a live save.
     V1_CREATURE_COORDINATE_OVERRIDES = {
-        # EnemyManager stores Yak's embedded IEnemyBase subobject, rather
-        # than the beginning of the complete Yak allocation.  In two live
-        # sessions the object start is exactly -0x454 from that entry:
-        # 0x27DA7388 -> 0x27DA6F34, where +0x1C/+0x20 is 9870/2677.5
-        # (the player-confirmed map cell: column 164, row 44).
-        0xBDF9D8: {"base_delta": -0x454, "x_off": 0x1C, "y_off": 0x20,
-                    "label": "野猪完整对象（EnemyManager 子对象-0x454，+0x1C/+0x20）"},
-        # The following classes likewise expose their live Transform at the
-        # complete Creature object's +0x1C/+0x20.  Each pair was range-checked
-        # against the current 13800x6000 world before being enabled.
-        0xBA32AC: {"base_delta": -0x454, "x_off": 0x1C, "y_off": 0x20,
-                    "label": "鸡完整对象坐标（-0x454，+0x1C/+0x20）"},
-        0xBCBE08: {"base_delta": -0x454, "x_off": 0x1C, "y_off": 0x20,
-                    "label": "绵羊完整对象坐标（-0x454，+0x1C/+0x20）"},
-        0xBB8A78: {"base_delta": -0x454, "x_off": 0x1C, "y_off": 0x20,
-                    "label": "小龙完整对象坐标（-0x454，+0x1C/+0x20）"},
-        0xBE0270: {"base_delta": -0x454, "x_off": 0x1C, "y_off": 0x20,
-                    "label": "僵尸完整对象坐标（-0x454，+0x1C/+0x20）"},
-        0xBB1794: {"base_delta": -0x454, "x_off": 0x708, "y_off": 0x70C,
-                    "label": "幽灵运行时坐标块（-0x454，+0x708/+0x70C）"},
-        0xBBDAC0: {"base_delta": -0x454, "x_off": 0x364, "y_off": 0x368,
-                    "label": "熊运行时坐标块（-0x454，+0x364/+0x368）"},
-        0xBD6B80: {"base_delta": -0x454, "x_off": 0x820, "y_off": 0x824,
-                    "label": "吸血鬼守卫运行时坐标块（-0x454，+0x820/+0x824）"},
+        # Ent and Medved expose MobGameObject at complete-object +0x128;
+        # their native position fields are complete-object +0x38/+0x3C.
+        0xBBDAC0: {"base_delta": -0x128, "x_off": 0x38, "y_off": 0x3C,
+                    "label": "熊完整对象坐标（EnemyManager 子对象-0x128，+0x38/+0x3C）"},
+        0xBAB338: {"base_delta": -0x128, "x_off": 0x38, "y_off": 0x3C,
+                    "label": "树人完整对象坐标（EnemyManager 子对象-0x128，+0x38/+0x3C）"},
+        0xBB7430: {"base_delta": -0x128, "x_off": 0x38, "y_off": 0x3C,
+                    "label": "兽人首领完整对象坐标（EnemyManager 子对象-0x128，+0x38/+0x3C）"},
+        0xBD5BDC: {"base_delta": -0x128, "x_off": 0x38, "y_off": 0x3C,
+                    "label": "巨魔完整对象坐标（EnemyManager 子对象-0x128，+0x38/+0x3C）"},
     }
     # Verified only after a live Yak damage comparison:
     # current SecureFloat +0x7C changed 7.8 -> 6.6 after one hit, while
     # +0xAC remained 9.0.  This is read-only until more species are mapped.
     V1_CREATURE_HEALTH_OVERRIDES = {
-                    0xBDF9D8: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "野猪 SecureFloat 生命值（+0x7C / +0xAC，已受伤读回验证）"},
-        # These Creature derivatives were sampled from the same live save.
-        # Their complete object lives at EnemyManager entry -0x454 and has a
-        # valid duplicated SecureFloat pair at +0x7C/+0xAC.  Values are only
-        # returned when both copies agree and current <= maximum.
-        0xBD6B80: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "吸血鬼守卫 SecureFloat 生命值"},
-        0xBCCAE4: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "骷髅 SecureFloat 生命值"},
-        0xBB6D9C: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "幼虫 SecureFloat 生命值"},
-        0xBA32AC: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "鸡 SecureFloat 生命值"},
-        0xBE0270: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "僵尸 SecureFloat 生命值"},
-        0xBCBE08: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "绵羊 SecureFloat 生命值"},
-        0xBB8A78: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "小龙 SecureFloat 生命值"},
-        0xB9E71C: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "眼魔 SecureFloat 生命值"},
-        0xBC9C1C: {"base_delta": -0x454, "hp_off": 0x7C, "max_hp_off": 0xAC,
-                    "label": "老鼠 SecureFloat 生命值"},
+        # Standard Creature derivatives: EnemyManager stores complete-object
+        # +0x568 and the duplicated SecureFloat pair is +0x190/+0x1C0.
+        **{rva: {"base_delta": -0x568, "hp_off": 0x190, "max_hp_off": 0x1C0,
+                 "label": f"{info['name']} SecureFloat 生命值（完整对象 +0x190/+0x1C0）"}
+           for rva, info in V1_CREATURE_VTABLE_INFO.items()
+           if info.get("category") in ("monster", "other", "pet") and rva not in (0xBBDAC0, 0xBAB338)},
+        # Ent and Medved are MobGameObject subobjects.  Their health getter
+        # reads ordinary floats from manager-entry -0x44/-0x40.
+        0xBBDAC0: {"base_delta": 0, "hp_off": -0x44, "max_hp_off": -0x40,
+                    "value_type": "float", "label": "熊普通 float 生命值（EnemyManager -0x44/-0x40）"},
+        0xBAB338: {"base_delta": 0, "hp_off": -0x44, "max_hp_off": -0x40,
+                    "value_type": "float", "label": "树人普通 float 生命值（EnemyManager -0x44/-0x40）"},
+        0xBB7430: {"base_delta": 0, "hp_off": -0x44, "max_hp_off": -0x40,
+                    "value_type": "float", "label": "兽人首领普通 float 生命值（EnemyManager -0x44/-0x40）"},
+        0xBD5BDC: {"base_delta": 0, "hp_off": -0x44, "max_hp_off": -0x40,
+                    "value_type": "float", "label": "巨魔普通 float 生命值（EnemyManager -0x44/-0x40）"},
     }
     PET_DEATH_CALLBACK_RVA = 0x5FF000
     PET_DEATH_CALLBACK_PREFIX = b"\x55\x8B\xEC\x6A\xFF\x68"
@@ -11750,7 +12635,8 @@ class Api:
     # V34 additionally detaches the same object from World's owned entity
     # vector after manager teardown. This is the final ownership release
     # that V33 omitted.
-    WAVE_PORTAL_CONTROLLER_TAG = b"CWVPCTL37\x00"
+    WAVE_PORTAL_CONTROLLER_TAG = b"CWVPCTL38\x00"
+    WAVE_PORTAL_CONTROLLER_V37_TAG = b"CWVPCTL37\x00"
     WAVE_PORTAL_CONTROLLER_V36_TAG = b"CWVPCTL36\x00"
     WAVE_PORTAL_CONTROLLER_V35_TAG = b"CWVPCTL35\x00"
     WAVE_PORTAL_CONTROLLER_V34_TAG = b"CWVPCTL34\x00"
@@ -11888,6 +12774,10 @@ class Api:
         recipe_count = data + self.RECIPE_QUEUE_COUNT_OFF
         recipe_entries = data + self.RECIPE_QUEUE_ENTRIES_OFF
         recipe_result = data + self.RECIPE_QUEUE_RESULT_OFF
+        recipe_unlock_request = data + self.RECIPE_UNLOCK_QUEUE_REQUEST_OFF
+        recipe_unlock_address = data + self.RECIPE_UNLOCK_QUEUE_ADDRESS_OFF
+        recipe_unlock_result = data + self.RECIPE_UNLOCK_QUEUE_RESULT_OFF
+        recipe_unlock_before = data + self.RECIPE_UNLOCK_QUEUE_BEFORE_OFF
         personal_skill_request = data + self.PERSONAL_SKILL_QUEUE_REQUEST_OFF
         personal_skill_worker = data + self.PERSONAL_SKILL_QUEUE_WORKER_OFF
         personal_skill_node = data + self.PERSONAL_SKILL_QUEUE_NODE_OFF
@@ -12846,6 +13736,28 @@ class Api:
         w.b(0xC7, 0x05); w.u32(recipe_result); w.u32(1)
         w.mark("recipe_restore")
         w.b(0x61, 0x9D)
+        # Recipe::Enable performs more work than toggling Recipe::Enabled.  It
+        # must run on the game's update thread because it can also touch the
+        # Reciper technology groups and resource state.
+        w.mark("update_recipe_unlock_request")
+        w.b(0x83, 0x3D); w.u32(recipe_unlock_request); w.b(0x01)
+        w.branch(b"\x0F\x85", "recipe_unlock_return")
+        w.b(0xC7, 0x05); w.u32(recipe_unlock_request); w.u32(0)
+        w.b(0xC7, 0x05); w.u32(recipe_unlock_result); w.u32(0)
+        w.b(0x9C, 0x60)
+        w.b(0x8B, 0x35); w.u32(recipe_unlock_address)                       # esi=Recipe*
+        w.b(0x85, 0xF6); w.branch(b"\x0F\x84", "recipe_unlock_restore")
+        w.b(0x0F, 0xB6, 0x46, RECIPE_ENABLED_OFF)                          # eax=before
+        w.b(0xA3); w.u32(recipe_unlock_before)
+        w.b(0x6A, 0x01, 0x8B, 0xCE)                                       # Enable(true), ecx=Recipe*
+        w.relative(b"\xE8", module_base + self.RECIPE_ENABLE_RVA)
+        w.b(0x80, 0x7E, RECIPE_ENABLED_OFF, 0x01)
+        w.branch(b"\x0F\x85", "recipe_unlock_restore")
+        w.b(0xC7, 0x05); w.u32(recipe_unlock_result); w.u32(1)
+        w.mark("recipe_unlock_restore")
+        w.b(0x61, 0x9D)
+        w.mark("recipe_unlock_return")
+        w.b(0xC3)
         # Personal-skill requests use a separate helper.  The normal update
         # path calls it once here, while an always-running tiny game getter
         # calls the same helper when no monster wave is active.
@@ -13221,6 +14133,7 @@ class Api:
         # already queued portal-end request: the request is submitted here,
         # then MonstersWaves::Update(0.0) performs its own normal cleanup.
         w.mark("personal_tick")
+        w.branch(b"\xE8", "update_recipe_unlock_request")
         w.branch(b"\xE8", "update_world_object_occupancy_request")
         w.branch(b"\xE8", "update_structure_room_delete_request")
         w.branch(b"\xE8", "update_structure_temple_delete_request")
@@ -13500,6 +14413,7 @@ class Api:
             known_tags = tuple(
                 tag.rstrip(b"\x00") for tag in (
                     self.WAVE_PORTAL_CONTROLLER_TAG,
+                    self.WAVE_PORTAL_CONTROLLER_V37_TAG,
                     self.WAVE_PORTAL_CONTROLLER_V36_TAG,
                     self.WAVE_PORTAL_CONTROLLER_V34_TAG,
                     self.WAVE_PORTAL_CONTROLLER_V35_TAG,
@@ -13642,6 +14556,7 @@ class Api:
                 0x00, 0x04, self.WAVE_PORTAL_END_REQUEST_OFF,
                 self.LIBRARY_QUEUE_REQUEST_OFF,
                 self.MAGIC_QUEUE_REQUEST_OFF, self.RECIPE_QUEUE_REQUEST_OFF,
+                self.RECIPE_UNLOCK_QUEUE_REQUEST_OFF,
                 self.PERSONAL_SKILL_QUEUE_REQUEST_OFF,
                 self.XP_NATIVE_QUEUE_REQUEST_OFF,
                 self.NATIVE_DWARF_SPAWN_QUEUE_REQUEST_OFF,
@@ -13751,7 +14666,9 @@ class Api:
                         break
                 if mismatch:
                     candidate = self._stale_wave_controller_cave(module_base)
-                    if candidate and candidate.get("active"):
+                    current_tag = self.WAVE_PORTAL_CONTROLLER_TAG.rstrip(b"\x00").decode("ascii")
+                    if (candidate and candidate.get("active")
+                            and candidate.get("tag") == current_tag):
                         controller = {
                             "pid": process_id,
                             "base": module_base,
@@ -13762,6 +14679,11 @@ class Api:
                         self._wave_portal_controller = controller
                         _diagnostic("wave portal controller adopted from active prior modifier session")
                         return controller, ""
+                    if candidate and candidate.get("active"):
+                        return None, (
+                            "游戏中仍有旧版修改器控制器正在运行（%s），请重启游戏后再试"
+                            % (candidate.get("tag") or "未知版本")
+                        )
                     if not self._recover_stale_wave_controller(module_base, process_id):
                         return None, "游戏代码与当前版本不一致（%s），请重启游戏后再试" % name
                 for rva, original, name in self.WAVE_PORTAL_HOOKS:
@@ -15287,6 +16209,77 @@ class Api:
         except Exception as exc:
             return {"verification": self.STATUS_FAILED, "state": "哥布林营地读取失败", "reason": str(exc)}
 
+    def _weather_runtime_state(self, module_base):
+        """Return only semantically verified live precipitation state.
+
+        Weather::IsRain checks ``Weather+0x14`` for a nonzero precipitation
+        intensity.  Weather::Update selects 1/2/3 as normal/medium/strong
+        precipitation, while the active particle can be Rain *or* Snow based
+        on the loaded environment.  Do not call a nonzero state "rain" here:
+        a future active-particle probe is required to distinguish rain from
+        snow safely.  Blood moon and sudden-climate behaviours are separate
+        objects and intentionally remain outside this narrow reader.
+        """
+        unavailable = lambda state, reason: {
+            "verification": self.STATUS_UNSUPPORTED, "state": state, "reason": reason,
+        }
+        if not connected or not pm:
+            return unavailable("未连接游戏", "请连接游戏并进入已载入的地图后刷新。")
+        try:
+            module_base = int(module_base or base_addr or get_base())
+            singleton_addr = module_base + self.WEATHER_SINGLETON_RVA
+            weather = int(pm.read_int(singleton_addr) or 0) & 0xFFFFFFFF
+            if not _is_plausible_32bit_pointer(weather):
+                return unavailable("天气系统未准备好", "Weather 单例尚未创建；不会把未初始化内存显示成晴天。")
+            raw = pm.read_bytes(weather, self.WEATHER_PRECIPITATION_OFF + 4)
+            if not raw or len(raw) < self.WEATHER_PRECIPITATION_OFF + 4:
+                return unavailable("天气状态读取不完整", "Weather 单例的运行时数据不足。")
+            primary_vtable = struct.unpack_from("<I", raw, 0)[0]
+            # Weather inherits IInstance; its singleton bookkeeping DWORD is
+            # at +0x04 and the second vtable starts at +0x08.
+            secondary_vtable = struct.unpack_from("<I", raw, 0x08)[0]
+            if (primary_vtable != module_base + self.WEATHER_PRIMARY_VTABLE_RVA
+                    or secondary_vtable != module_base + self.WEATHER_SECONDARY_VTABLE_RVA):
+                return unavailable("天气对象版本未确认", "当前 Weather 虚表与已验证 Steam 版不一致。")
+            precipitation_code = int(struct.unpack_from(
+                "<I", raw, self.WEATHER_PRECIPITATION_OFF)[0])
+            precipitation = self.WEATHER_PRECIPITATION_LABELS.get(precipitation_code)
+            if precipitation is None:
+                return {"verification": self.STATUS_UNVERIFIED,
+                        "state": "检测到未知降水状态", "precipitation_code": precipitation_code,
+                        "reason": "Weather 强度字段已读取，但该枚举值尚未与游戏表现对照；不会猜测天气。"}
+            lightning_raw = pm.read_bytes(module_base + self.WEATHER_LIGHTNING_ACTIVE_RVA, 5)
+            if not lightning_raw or len(lightning_raw) != 5:
+                return unavailable("雷击状态读取不完整", "Weather 雷击标志未能完整读取。")
+            lightning_active = int(lightning_raw[0])
+            if lightning_active not in (0, 1):
+                return {"verification": self.STATUS_UNVERIFIED,
+                        "state": "雷击状态未确认", "precipitation": precipitation,
+                        "precipitation_code": precipitation_code,
+                        "reason": "雷击标志超出已验证的 0/1 范围；不会将其显示为开启或关闭。"}
+            lightning_timer = float(struct.unpack_from("<f", lightning_raw, 1)[0])
+            if not math.isfinite(lightning_timer):
+                return {"verification": self.STATUS_UNVERIFIED,
+                        "state": "雷击计时字段未确认", "precipitation": precipitation,
+                        "precipitation_code": precipitation_code,
+                        "reason": "雷击计时字段不是有限浮点数；不会使用它推断天气。"}
+            state = "当前无降水" if precipitation_code == 0 else "当前" + precipitation
+            return {
+                "verification": self.STATUS_VERIFIED,
+                "state": state,
+                "precipitation": precipitation,
+                "precipitation_code": precipitation_code,
+                "lightning": "雷击活动中" if lightning_active else "无雷击",
+                "lightning_active": bool(lightning_active),
+                # The timer's unit/meaning is not yet user-facing. Retain it
+                # only for a future active-lightning correlation probe.
+                "reason": "已从当前 Weather 单例读取降水强度和雷击标志。普通/中等/强降水在不同环境可表现为雨或雪；血月、突发气候与季节事件尚未接入。此面板只读。",
+            }
+        except (AttributeError, OSError, struct.error, TypeError, ValueError,
+                OverflowError) as exc:
+            return {"verification": self.STATUS_FAILED,
+                    "state": "天气状态读取失败", "reason": str(exc)}
+
     def get_world_diagnostics(self, refresh=False):
         """Return a strict read-only task/world diagnostics snapshot.
 
@@ -15310,7 +16303,7 @@ class Api:
                 "state": "未开放",
                 "reason": "当前仅能以只读方式获得任务定义和运行时候选副本；尚未与真实进度、完成回调、奖励发放与 Chronicles 链路逐项对照。在此前不会写入。",
             },
-            "weather": unavailable("天气 / 血月 / 温度 / 突发气候尚未读取", "未验证运行时结构，不能显示为 0 或晴天。"),
+            "weather": unavailable("环境状态尚未读取", "等待连接并读取 Weather 单例；不会把未读取显示为晴天。"),
             "blackboard": unavailable("Blackboard 世界字段尚未读取", "library_* 属于现有图书馆全局技能，不会冒充世界事件字段。"),
             "kills": unavailable("击杀计数尚未读取", "未确认计数器所属对象及重置条件。"),
         }
@@ -15325,6 +16318,8 @@ class Api:
             module_base = int(base_addr or get_base())
         except Exception:
             module_base = 0
+        result["weather"] = (self._weather_runtime_state(module_base) if module_base else
+                             unavailable("天气模块未定位", "未能读取 CraftWorld.exe 基址。"))
         pandora, pandora_error = self._pandora_runtime_state(bool(refresh))
         if pandora:
             result["pandora"] = {
@@ -15764,12 +16759,37 @@ class Api:
     def scan_dwarves(self):
         """扫描并缓存所有矮人数据"""
         global dwarf_cache
+        scan_started = time.time()
+        self._scan_mark("dwarves", self.STATUS_SCANNING,
+                        cached_count=len(_dwarf_cache_snapshot()),
+                        started_at=scan_started)
+        self._scan_mark("creatures", self.STATUS_SCANNING,
+                        cached_count=len(_dwarf_cache_snapshot()),
+                        started_at=scan_started)
         try:
             if not pm or not connected:
                 _set_cached_read_state("dwarves", self.STATUS_DISCONNECTED, "尚未连接游戏")
+                self._scan_mark("dwarves", self.STATUS_DISCONNECTED,
+                                error="尚未连接游戏", cached_count=len(_dwarf_cache_snapshot()),
+                                started_at=scan_started, finished=True)
+                self._scan_mark("creatures", self.STATUS_DISCONNECTED,
+                                error="尚未连接游戏", cached_count=len(_dwarf_cache_snapshot()),
+                                started_at=scan_started, finished=True)
                 return []
             if self._detect_v2():
-                return self._scan_dwarves_v2()
+                result = self._scan_dwarves_v2()
+                state = _get_cached_read_state("dwarves")
+                raw_state = state.get("state") or self.STATUS_STALE
+                public_state = self.STATUS_READY if raw_state in (self.STATUS_VERIFIED, self.STATUS_EMPTY) else raw_state
+                self._scan_mark("dwarves", public_state,
+                                count=len(result) if raw_state in (self.STATUS_VERIFIED, self.STATUS_EMPTY) else None,
+                                error=state.get("error") or "", cached_count=len(result),
+                                started_at=scan_started, finished=True)
+                self._scan_mark("creatures", public_state,
+                                count=len(result) if raw_state in (self.STATUS_VERIFIED, self.STATUS_EMPTY) else None,
+                                error=state.get("error") or "", cached_count=len(result),
+                                started_at=scan_started, finished=True)
+                return result
             # V1 exposes the same manager through a stable module global.
             # Do not patch a live game function merely to capture ECX: that
             # five-byte jump was racy and could leave damaged code on errors.
@@ -15854,15 +16874,35 @@ class Api:
                     continue
             if res:
                 _set_cached_read_state("dwarves", self.STATUS_VERIFIED)
-                return _replace_dwarf_cache(res)
+                result = _replace_dwarf_cache(res)
+                self._scan_mark("dwarves", self.STATUS_READY, count=len(result),
+                                started_at=scan_started, finished=True)
+                self._scan_mark("creatures", self.STATUS_READY, count=len(result),
+                                started_at=scan_started, finished=True)
+                return result
             state = self.STATUS_EMPTY if ep == sp else self.STATUS_STALE
             error = ("当前存档没有矮人数据" if state == self.STATUS_EMPTY
                      else "矮人列表存在条目，但没有任何条目通过对象校验")
             _set_cached_read_state("dwarves", state, error)
+            public_state = self.STATUS_READY if state == self.STATUS_EMPTY else state
+            self._scan_mark("dwarves", public_state, count=0 if state == self.STATUS_EMPTY else None,
+                            error=error, cached_count=len(_dwarf_cache_snapshot()),
+                            started_at=scan_started, finished=True)
+            self._scan_mark("creatures", public_state, count=0 if state == self.STATUS_EMPTY else None,
+                            error=error, cached_count=len(_dwarf_cache_snapshot()),
+                            started_at=scan_started, finished=True)
             return []
         except Exception as exc:
             _set_cached_read_state("dwarves", self.STATUS_STALE,
                                    "矮人读取异常：%s" % exc)
+            self._scan_mark("dwarves", self.STATUS_STALE,
+                            error="矮人读取异常：%s" % exc,
+                            cached_count=len(_dwarf_cache_snapshot()),
+                            started_at=scan_started, finished=True)
+            self._scan_mark("creatures", self.STATUS_STALE,
+                            error="矮人读取异常：%s" % exc,
+                            cached_count=len(_dwarf_cache_snapshot()),
+                            started_at=scan_started, finished=True)
             return []
 
     def get_dwarves(self): return _dwarf_cache_snapshot()
@@ -15890,11 +16930,19 @@ class Api:
         type/name mapping is confirmed; an unknown count is never presented as
         a fabricated zero.
         """
+        scan_started = time.time()
+        self._scan_mark("creatures", self.STATUS_SCANNING,
+                        cached_count=0, started_at=scan_started)
         if not connected or not pm:
+            self._scan_mark("creatures", self.STATUS_DISCONNECTED,
+                            error="未连接游戏", started_at=scan_started, finished=True)
             return {"ok": False, "state": self.STATUS_DISCONNECTED,
                     "error": "未连接游戏", "dwarves": None, "pets": None,
                     "creatures": None, "categories": []}
         try:
+            # Creature IDs and Chinese labels come from the installed base
+            # game/DLC resources, not from a hand-maintained UI-only list.
+            _ensure_local_resource_metadata()
             # Creature rows contain live object addresses.  The Worker manager can
             # rebuild those objects between UI ticks, so the ordinary dwarf cache
             # may still carry an address that now belongs to a different runtime
@@ -15995,8 +17043,10 @@ class Api:
                 creatures.append(entry)
             for row in monster_rows:
                 entry = dict(row)
-                group = "monster" if entry.get("category") == "monster" else "other"
-                entry.update({"creature_type": group, "creature_title": "怪物" if group == "monster" else "其它生物",
+                category = str(entry.get("category") or "unidentified")
+                group = category if category in ("monster", "other", "unidentified") else "unidentified"
+                title = {"monster": "怪物", "other": "其它生物", "unidentified": "未识别"}[group]
+                entry.update({"creature_type": group, "creature_title": title,
                               "stable_id": "monster:%s" % entry.get("address", "")})
                 creatures.append(entry)
             dwarf_ok = bool(isinstance(dwarf_result, dict) and dwarf_result.get("ok") and
@@ -16017,13 +17067,22 @@ class Api:
                  "reason": (monster_error or ("%d 个怪物类型尚未完成名称映射；仍保留真实对象地址和 vtable。" % unknown_monsters
                                            if unknown_monsters else "当前怪物对象均已完成运行时类型映射。"))},
                 {"key": "other", "title": "其它生物", "state": creature_state,
-                 "count": len(other_entries) if not monster_error else None,
-                 "reason": (monster_error or "动物、自然生物等运行时对象；当前只读，不开放属性或删除操作。")},
+                  "count": len([row for row in other_entries if row.get("category") == "other"]) if not monster_error else None,
+                  "reason": (monster_error or "动物、自然生物等运行时对象；仅对已验证血量开放批量归零。")},
+                {"key": "unidentified", "title": "未识别", "state": self.STATUS_UNVERIFIED if unknown_monsters else self.STATUS_EMPTY,
+                  "count": len([row for row in monster_rows if row.get("category") == "unidentified"]) if not monster_error else None,
+                  "reason": ("存在 %d 个对象尚未取得确切生物 ID；不会归入怪物或其它生物，也不会参与批量修改。" % unknown_monsters
+                             if unknown_monsters else "当前没有未识别生物对象。")},
             ]
             if not dwarf_ok and not pet_ok:
+                self._scan_mark("creatures", self.STATUS_STALE,
+                                error="矮人和宠物均未完成可靠读取",
+                                cached_count=len(creatures), started_at=scan_started, finished=True)
                 return {"ok": False, "state": self.STATUS_FAILED,
                         "error": "矮人和宠物均未完成可靠读取", "dwarves": None,
                         "pets": None, "creatures": None, "categories": categories}
+            self._scan_mark("creatures", self.STATUS_READY, count=len(creatures),
+                            cached_count=len(creatures), started_at=scan_started, finished=True)
             return {"ok": True, "state": self.STATUS_VERIFIED,
                     "dwarves": dwarves, "pets": pets, "creatures": creatures,
                     "categories": categories,
@@ -16031,8 +17090,11 @@ class Api:
                              "world_width": world_w, "world_height": world_h}
                             if map_w > 0 and map_h > 0 and world_w > 0 and world_h > 0 else None),
                     "monster_note": categories[-1]["reason"],
-                    "summary": "已读取 %d 名矮人、%d 只活动宠物、%d 个怪物对象；怪物当前只读。" % (len(dwarves), len(pets), len(monster_rows))}
+                    "summary": "已读取 %d 名矮人、%d 只活动宠物、%d 个怪物/其它生物对象；仅对已验证血量开放批量归零。" % (len(dwarves), len(pets), len(monster_rows))}
         except Exception as exc:
+            self._scan_mark("creatures", self.STATUS_STALE,
+                            error="生物列表读取失败：%s" % exc,
+                            started_at=scan_started, finished=True)
             return {"ok": False, "state": self.STATUS_FAILED,
                     "error": "生物列表读取失败：%s" % exc,
                     "dwarves": None, "pets": None, "creatures": None, "categories": []}
@@ -17002,6 +18064,147 @@ class Api:
         except Exception as e:
             return {"ok": False, "state": self.STATUS_FAILED,
                     "error": "读取装备栏失败：%s" % e}
+
+    def _read_dwarf_backpack_snapshot(self, edi):
+        """Read the verified V1 Worker resource vector without mutating it.
+
+        Worker::m_resources is an iqArray<int> at +0x780.  The vector is
+        intentionally treated as read-only here: changing end/capacity would
+        bypass the game's allocator and collection logic.  Capacity is the
+        per-worker base value consumed by Worker::GetCapacity at +0x1E8;
+        equipment-derived bonus slots remain reported separately until their
+        native resource-property path is fully mapped.
+        """
+        begin = int(pm.read_int(edi + 0x780) or 0) & 0xFFFFFFFF
+        end = int(pm.read_int(edi + 0x784) or 0) & 0xFFFFFFFF
+        capacity_ptr = int(pm.read_int(edi + 0x788) or 0) & 0xFFFFFFFF
+        base_capacity = int(pm.read_int(edi + 0x1E8) or 0)
+        # An empty iqArray is represented by the normal zeroed vector
+        # (begin == end == 0, and capacity may also be 0).  That is a valid
+        # empty backpack, not a stale Worker pointer.  Only a partially
+        # zeroed vector or a non-empty vector with invalid bounds is corrupt.
+        empty_vector = begin == 0 and end == 0
+        if not empty_vector and (
+                not self._valid_runtime_pointer(begin) or
+                not self._valid_runtime_pointer(end)):
+            raise RuntimeError("矮人背包数组指针无效")
+        if end < begin or (end - begin) % 4 or (end - begin) // 4 > 128:
+            raise RuntimeError("矮人背包数组结构无效")
+        if base_capacity < 0 or base_capacity > 256:
+            raise RuntimeError("矮人背包上限读数无效")
+        by_slot = {}
+        for item in item_cache:
+            try:
+                by_slot[int(item.get("slot_key"))] = item
+            except (TypeError, ValueError):
+                continue
+        entries = []
+        for offset in range(begin, end, 4):
+            raw_id = int(pm.read_int(offset) or 0)
+            item = by_slot.get(raw_id)
+            name_en = str(item.get("name_en") or "") if item else ""
+            name_cn = str(item.get("name_cn") or "") if item else ""
+            label = self.get_translation(name_en) if name_en else ""
+            label = label or name_cn or (name_en.replace("_", " ") if name_en else "物品 #%d" % raw_id)
+            entries.append({"id": raw_id, "name_en": name_en, "name": label})
+        return {
+            "items": entries,
+            "count": len(entries),
+            "capacity": base_capacity,
+            "base_capacity": base_capacity,
+            "capacity_ptr": capacity_ptr,
+            "capacity_bonus": None,
+            "capacity_note": "当前显示的是 Worker 基础背包上限；装备加成槽仍由游戏 GetCapacity 计算。",
+            "vector": {"begin": begin, "end": end, "capacity": capacity_ptr},
+            "state": self.STATUS_VERIFIED,
+        }
+
+    def get_dwarf_backpack(self, idx):
+        """Read one dwarf's live backpack and its verified base capacity."""
+        if not connected or not pm:
+            return {"ok": False, "state": self.STATUS_DISCONNECTED, "error": "请先连接游戏"}
+        try:
+            dwarf = self._live_dwarf_by_index(idx)
+            if not dwarf:
+                return {"ok": False, "state": self.STATUS_STALE, "error": "该矮人已离开或列表已刷新"}
+            edi = int(dwarf.get("edi") or 0)
+            if not self._validate_dwarf(edi, False) or edi not in self._v1_dwarf_set():
+                return {"ok": False, "state": self.STATUS_STALE, "error": "矮人对象已失效，请刷新列表"}
+            return {"ok": True, **self._read_dwarf_backpack_snapshot(edi)}
+        except Exception as exc:
+            return {"ok": False, "state": self.STATUS_FAILED, "error": "读取背包失败：%s" % exc}
+
+    def _set_dwarf_backpack_capacity_one(self, idx, target, snapshot):
+        dwarf = self._live_dwarf_by_index(idx)
+        if not dwarf:
+            raise RuntimeError("矮人已经离开或列表已刷新")
+        edi = int(dwarf.get("edi") or 0)
+        if not self._validate_dwarf(edi, False) or edi not in self._v1_dwarf_set():
+            raise RuntimeError("矮人对象校验失败")
+        before = int(pm.read_int(edi + 0x1E8) or 0)
+        backpack = self._read_dwarf_backpack_snapshot(edi)
+        if target < int(backpack.get("count", 0)):
+            raise RuntimeError("目标上限不能小于当前背包数量 %d" % int(backpack.get("count", 0)))
+        snapshot(edi + 0x1E8, 4)
+        pm.write_int(edi + 0x1E8, int(target))
+        after = int(pm.read_int(edi + 0x1E8) or 0)
+        if after != int(target):
+            raise RuntimeError("背包上限读回不一致")
+        return {"idx": int(idx), "edi": edi, "before": before, "after": after}
+
+    def set_dwarf_backpack_capacity(self, idx, target):
+        """Safely set one Worker base backpack capacity with immediate readback."""
+        if not pm or not connected:
+            return {"ok": False, "error": "尚未连接游戏"}
+        guard = self._require_safe_write("矮人背包上限写入")
+        if guard:
+            return {"ok": False, "error": guard}
+        try:
+            idx = int(idx)
+            target = int(target)
+            if target < 1 or target > 256:
+                return {"ok": False, "error": "背包上限必须在 1 ～ 256 之间"}
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "背包上限参数无效"}
+        ok, result, error = self._paused_memory_transaction(
+            lambda snapshot: self._set_dwarf_backpack_capacity_one(idx, target, snapshot))
+        if not ok:
+            return {"ok": False, "error": error or "背包上限修改失败"}
+        return {"ok": True, "count": 1, "changed": [result], "readback_ok": True}
+
+    def set_all_dwarf_backpack_capacity(self, target):
+        """Set every currently verified Worker base capacity in one pause."""
+        if not pm or not connected:
+            return {"ok": False, "error": "尚未连接游戏"}
+        guard = self._require_safe_write("全体矮人背包上限写入")
+        if guard:
+            return {"ok": False, "error": guard}
+        try:
+            target = int(target)
+            if target < 1 or target > 256:
+                return {"ok": False, "error": "背包上限必须在 1 ～ 256 之间"}
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "背包上限参数无效"}
+
+        def operation(snapshot):
+            rows = []
+            for dwarf in self.scan_dwarves():
+                idx = int(dwarf.get("idx"))
+                try:
+                    rows.append(self._set_dwarf_backpack_capacity_one(idx, target, snapshot))
+                except Exception as exc:
+                    rows.append({"idx": idx, "error": str(exc)})
+            if not rows:
+                raise RuntimeError("当前没有可验证的矮人")
+            failed = [row for row in rows if row.get("error")]
+            if failed:
+                raise RuntimeError("至少一名矮人未能修改：%s" % failed[0].get("error"))
+            return rows
+
+        ok, result, error = self._paused_memory_transaction(operation)
+        if not ok:
+            return {"ok": False, "error": error or "全体背包上限修改失败"}
+        return {"ok": True, "count": len(result), "changed": result, "readback_ok": True}
 
     def save_dwarf_equipment(self, idx, equipment, _expected_current=None,
                              _record_history=True, _training_experimental=False):
@@ -18358,8 +19561,14 @@ class Api:
     def scan_items(self):
         """扫描并缓存所有物品"""
         global item_cache
+        self._load_item_config()
+        scan_started = time.time()
+        self._scan_mark("items", self.STATUS_SCANNING,
+                        cached_count=len(item_cache), started_at=scan_started)
         if not pm or not connected:
             _set_cached_read_state("items", self.STATUS_DISCONNECTED, "尚未连接游戏")
+            self._scan_mark("items", self.STATUS_DISCONNECTED, error="尚未连接游戏",
+                            cached_count=len(item_cache), started_at=scan_started, finished=True)
             return 0
         try:
             is_v2 = self._detect_v2()
@@ -18372,17 +19581,28 @@ class Api:
                 _set_cached_read_state(
                     "items", self.STATUS_STALE,
                     "物品数组定位失败或结构无效；未把该结果当作空仓库")
+                self._scan_mark("items", self.STATUS_STALE,
+                                error="物品数组定位失败或结构无效；未把该结果当作空仓库",
+                                cached_count=len(item_cache), started_at=scan_started, finished=True)
                 return len(item_cache)
             slot_count = (int(arr_end) - int(arr_start)) // int(elem_size)
             if slot_count < 0 or slot_count > 65536:
                 _set_cached_read_state(
                     "items", self.STATUS_STALE,
                     "物品数组长度异常；未把该结果当作空仓库")
+                self._scan_mark("items", self.STATUS_STALE,
+                                error="物品数组长度异常；未把该结果当作空仓库",
+                                cached_count=len(item_cache), started_at=scan_started, finished=True)
                 return len(item_cache)
             result = scan_all_items(pm, is_v2=is_v2)
             if not isinstance(result, list):
                 raise RuntimeError("物品扫描器返回结构无效")
+            for item in result:
+                name_en = str(item.get("name_en", ""))
+                label = self.get_translation(name_en) or item.get("name_cn", "")
+                item["category"] = _categorize_item(name_en, label)
             item_cache=result
+            state, error = self.STATUS_VERIFIED, ""
             if item_cache:
                 _set_cached_read_state("items", self.STATUS_VERIFIED)
             else:
@@ -18390,9 +19610,15 @@ class Api:
                 if state == self.STATUS_STALE:
                     state, error = self.STATUS_EMPTY, "当前存档没有可扫描的仓库物品"
                 _set_cached_read_state("items", state, error)
+            self._scan_mark("items", self.STATUS_READY if item_cache or state == self.STATUS_EMPTY else state,
+                            count=len(item_cache) if item_cache or state == self.STATUS_EMPTY else None,
+                            error=error if not item_cache else "", cached_count=len(item_cache),
+                            started_at=scan_started, finished=True)
             return len(item_cache)
         except Exception as exc:
             _set_cached_read_state("items", self.STATUS_STALE, "物品扫描异常：%s" % exc)
+            self._scan_mark("items", self.STATUS_STALE, error="物品扫描异常：%s" % exc,
+                            cached_count=len(item_cache), started_at=scan_started, finished=True)
             return 0
 
     def get_items(self,page=0,ps=99999):
@@ -18442,7 +19668,8 @@ class Api:
             return 0
 
     def item_count(self): return len(item_cache)
-    def _validate_item_slot(self, slot_addr, expected_name, is_v2=None):
+    def _validate_item_slot(self, slot_addr, expected_name, is_v2=None,
+                            expected_resource_id=None):
         """验证物品槽地址是否仍然有效，防止写入失效地址导致游戏崩溃"""
         if not pm or not slot_addr or slot_addr < 0x10000:
             return False
@@ -18451,9 +19678,14 @@ class Api:
                 is_v2 = self._detect_v2()
             if is_v2:
                 name = _read_item_name(pm, slot_addr, 0x64, 32, 32)
+                id_offset = V2_ELEM_IDX
             else:
                 name = _read_item_name(pm, slot_addr, OFF_NAME_EN, 16, 32)
+                id_offset = OFF_RESOURCE_ID
             if not name or name != expected_name:
+                return False
+            if (expected_resource_id is not None
+                    and int(pm.read_int(slot_addr + id_offset)) != int(expected_resource_id)):
                 return False
             return True
         except Exception:
@@ -18490,9 +19722,11 @@ class Api:
             raw = pm.read_bytes(int(arr_start), int(total)*int(stride))
             if not raw or len(raw) != int(total)*int(stride):
                 raise RuntimeError("物品数组批量读取不完整")
-            index_off = V2_ELEM_IDX if is_v2 else OFF_SLOT_IDX
-            key_off = V2_ELEM_KEY1 if is_v2 else OFF_DEC1
-            enc_off = V2_ELEM_ENC1 if is_v2 else OFF_ENC1
+            index_off = V2_ELEM_IDX if is_v2 else OFF_RESOURCE_ID
+            primary_value_off = V2_ELEM_ENC1 if is_v2 else OFF_DEC1
+            primary_key_off = V2_ELEM_KEY1 if is_v2 else OFF_ENC1
+            duplicate_value_off = V2_ELEM_ENC2 if is_v2 else OFF_DEC2
+            duplicate_key_off = V2_ELEM_KEY2 if is_v2 else OFF_ENC2
             refreshed = []
             for original in item_cache:
                 it = dict(original)
@@ -18506,10 +19740,16 @@ class Api:
                 runtime_index = struct.unpack_from("<I", raw, local + int(index_off))[0]
                 if (cached_index is not None and int(runtime_index) != int(cached_index)):
                     raise RuntimeError("物品槽索引已变化")
-                first = struct.unpack_from("<I", raw, local + int(key_off))[0]
-                second = struct.unpack_from("<I", raw, local + int(enc_off))[0]
-                qty = (first ^ second) & 0xFFFFFFFF
+                primary_value = struct.unpack_from("<I", raw, local + int(primary_value_off))[0]
+                primary_key = struct.unpack_from("<I", raw, local + int(primary_key_off))[0]
+                duplicate_value = struct.unpack_from("<I", raw, local + int(duplicate_value_off))[0]
+                duplicate_key = struct.unpack_from("<I", raw, local + int(duplicate_key_off))[0]
+                qty = (primary_value ^ primary_key) & 0xFFFFFFFF
+                duplicate_qty = (duplicate_value ^ duplicate_key) & 0xFFFFFFFF
                 if qty > 0x7FFFFFFF: qty -= 0x100000000
+                if duplicate_qty > 0x7FFFFFFF: duplicate_qty -= 0x100000000
+                if int(qty) != int(duplicate_qty):
+                    raise RuntimeError("物品数量双副本不一致")
                 it["qty"] = max(0, int(qty))
                 refreshed.append(it)
         except Exception as exc:
@@ -18552,16 +19792,13 @@ class Api:
                 return {'ok': False, 'error': '无法暂停游戏以安全写入物品'}
             try:
                 is_v2 = self._detect_v2()
-                if not self._validate_item_slot(slot_addr, name_en, is_v2):
+                if not self._validate_item_slot(
+                        slot_addr, name_en, is_v2, item.get('slot_key')):
                     return {'ok': False, 'error': '物品槽已变化，请重新扫描后再试'}
-                if is_v2:
-                    before = (int(pm_obj.read_int(slot_addr + V2_ELEM_KEY1)) ^
-                              int(pm_obj.read_int(slot_addr + V2_ELEM_ENC1))) & 0xFFFFFFFF
-                else:
-                    before = (int(pm_obj.read_int(slot_addr + OFF_DEC1)) ^
-                              int(pm_obj.read_int(slot_addr + OFF_ENC1))) & 0xFFFFFFFF
-                if before > 0x7FFFFFFF:
-                    before -= 0x100000000
+                before, before_duplicate = _read_item_quantity_copies(
+                    pm_obj, slot_addr, is_v2)
+                if before != before_duplicate:
+                    return {'ok': False, 'error': '物品数量双副本不一致，请重新扫描后再试'}
                 if before < 0:
                     return {'ok': False, 'error': '物品数量字段无效，请重新扫描'}
                 if expected_current is not None and int(before) != int(expected_current):
@@ -18572,15 +19809,9 @@ class Api:
                 ok, message = modify_item_quantity(pm_obj, slot_addr, qty, is_v2)
                 if not ok:
                     return {'ok': False, 'error': str(message or '物品数量写入失败，已回滚')}
-                if is_v2:
-                    after = (int(pm_obj.read_int(slot_addr + V2_ELEM_KEY1)) ^
-                             int(pm_obj.read_int(slot_addr + V2_ELEM_ENC1))) & 0xFFFFFFFF
-                else:
-                    after = (int(pm_obj.read_int(slot_addr + OFF_DEC1)) ^
-                             int(pm_obj.read_int(slot_addr + OFF_ENC1))) & 0xFFFFFFFF
-                if after > 0x7FFFFFFF:
-                    after -= 0x100000000
-                if int(after) != qty:
+                after, after_duplicate = _read_item_quantity_copies(
+                    pm_obj, slot_addr, is_v2)
+                if int(after) != qty or int(after_duplicate) != qty:
                     # ``modify_item_quantity`` has its own paired-field
                     # rollback, but a later readback can still disagree if a
                     # process/API failure happened between helper validation
@@ -18652,6 +19883,7 @@ class Api:
     def get_item_quick_settings(self):
         """Return saved common items together with their currently scanned quantity."""
         self._load_item_config()
+        self._load_item_states()
         settings = self._read_item_quick_settings()
         by_name = {str(item.get("name_en", "")): item for item in item_cache}
         result = []
@@ -18664,6 +19896,7 @@ class Api:
                 "current_qty": (item or {}).get("qty"),
                 "qty": entry.get("qty"),
                 "lock": bool(entry.get("lock", False)),
+                "active_lock": name_en in self._locked,
                 "available": bool(item),
             })
         return result
@@ -18717,7 +19950,7 @@ class Api:
     def _apply_item_quick_entries(self, settings):
         """Apply a previously validated settings dictionary under one write gate."""
         settings = self._clean_item_quick_settings(settings)
-        result, changed = [], 0
+        result, changed, before_qty, after_qty, labels = [], 0, {}, {}, {}
         for name_en, entry in settings.items():
             item = next((item for item in item_cache if item.get("name_en") == name_en), None)
             if not item:
@@ -18726,11 +19959,21 @@ class Api:
             ok = True
             message = ""
             if entry.get("qty") is not None:
-                ok = bool(self.modify_item_qty(name_en, entry["qty"]).get("ok"))
+                quantity_result = self._modify_item_qty_transaction(
+                    name_en, entry["qty"], record_history=False)
+                ok = bool(quantity_result.get("ok"))
                 if not ok:
                     message = "数量写入失败（物品槽已变化，请重新扫描）"
                 else:
-                    changed += 1
+                    # A quantity retained by the item's continuous lock worker
+                    # is intentionally excluded: it can change again between
+                    # frames, so presenting it as a reliable one-click undo
+                    # would be misleading.
+                    if quantity_result.get("changed") and not entry.get("lock"):
+                        before_qty[name_en] = int(quantity_result.get("before"))
+                        after_qty[name_en] = int(quantity_result.get("after"))
+                        labels[name_en] = item.get("name_cn") or self.get_translation(name_en) or name_en
+                        changed += 1
             # Apply the lock after changing quantity so its retained value is
             # exactly the target amount.  This also supports a stored unlock.
             if ok:
@@ -18741,12 +19984,51 @@ class Api:
                 elif entry.get("lock"):
                     changed += 1
             result.append({"id": name_en, "ok": ok, "error": message})
-        return {"ok": all(item["ok"] for item in result) if result else True,
-                "count": len(result), "changed": changed, "items": result}
+        response = {"ok": all(item["ok"] for item in result) if result else True,
+                    "count": len(result), "changed": changed, "items": result}
+        if before_qty:
+            generation, pm_obj = self._runtime_lock_worker_context()
+            history = self._record_operation(
+                "runtime_item_batch", "runtime",
+                {"batch": "常用物品批量修改", "item_count": len(before_qty)}, "批量物品数量",
+                before_qty, after_qty, True, generation, getattr(pm_obj, "process_id", None),
+                {"item_names": labels, "count": len(before_qty),
+                 "note": "只回退已成功读回的物品数量；物品锁定规则保持当前状态。"})
+            response["operation_id"] = history.get("id")
+        return response
 
     def apply_item_quick_settings(self):
         """Batch apply all saved common-item settings in a single safe request."""
         return self._apply_item_quick_entries(self._read_item_quick_settings())
+
+    def apply_item_quick_selection(self, settings):
+        """Apply only the currently edited common-item rows as one batch."""
+        return self._apply_item_quick_entries(settings)
+
+    def _restore_item_batch_snapshot(self, entry, restore_before=True):
+        """Restore one completed quick-item batch, rolling back partial retries."""
+        before = entry.get("before") or {}
+        after = entry.get("after") or {}
+        if not isinstance(before, dict) or not isinstance(after, dict) or not before:
+            return {"ok": False, "error": "批量物品快照格式无效"}
+        target, expected = (before, after) if restore_before else (after, before)
+        completed = []
+        for name_en in sorted(target):
+            if name_en not in expected:
+                return {"ok": False, "error": "批量物品快照缺少对应项目"}
+            result = self._modify_item_qty_transaction(
+                name_en, target.get(name_en), expected_current=expected.get(name_en), record_history=False)
+            if result.get("ok"):
+                completed.append(name_en)
+                continue
+            # A later row may have changed in-game.  Put every earlier item
+            # back to its original side instead of leaving a half-undone batch.
+            for completed_name in reversed(completed):
+                self._modify_item_qty_transaction(
+                    completed_name, expected.get(completed_name),
+                    expected_current=target.get(completed_name), record_history=False)
+            return {"ok": False, "error": "批量物品回退失败：%s" % (result.get("error") or name_en)}
+        return {"ok": True, "changed": len(completed), "readback_ok": True}
 
     # ==================== 宠物屋运行时读取（V1，CE 实测） ====================
     V1_PET_HOUSE_VTABLE_RVA = 0xBC56B8
@@ -18762,6 +20044,12 @@ class Api:
     PET_TRANSFORM_OFF = 0x74
     PET_TRANSFORM_X_OFF = 0x1C
     PET_TRANSFORM_Y_OFF = 0x20
+    # Pet embeds the same EnemyBase health pair as the verified V1 creature
+    # layout.  The health component starts at Pet+0x568, so the common
+    # EnemyBase offsets (-0x454 + 0x7C/+0xAC) resolve to these two offsets in
+    # the complete Pet object.  Both fields are duplicated SecureFloats.
+    PET_HEALTH_OFF = 0x190
+    PET_MAX_HEALTH_OFF = 0x1C0
     _pet_house_runtime_cache = {"pid": 0, "base": 0, "at": 0.0, "houses": [], "pets": []}
     _pet_limit_override_original = None
     _pet_limit_override_value = None
@@ -18808,6 +20096,31 @@ class Api:
         except Exception:
             return None
 
+    def _read_runtime_creature_definition(self, obj):
+        """Read a concrete creature ID from the live object, if present.
+
+        BaseMob-derived DLC creatures share one vtable, but the concrete ID
+        is stored in one of their native string members.  Probe only known
+        string-object positions and accept a value only when it exists in the
+        installed XML index; arbitrary heap text is never shown as a type.
+        """
+        raw_candidate = ""
+        try:
+            complete = int(obj) + int(self.CREATURE_OBJECT_BASE_DELTA)
+            fields = (complete + 0x5C, complete + 0x15C, complete + 0x384,
+                      int(obj) + 0x2FC)
+            for address in fields:
+                value = _read_native_string_object(pm, address)
+                if not value:
+                    continue
+                if not raw_candidate:
+                    raw_candidate = value
+                if value in CREATURE_DEFINITIONS:
+                    return value, raw_candidate
+        except Exception:
+            pass
+        return "", raw_candidate
+
     def _read_active_monster_records(self, base):
         """Read EnemyManager's current non-pet entries without writing memory."""
         try:
@@ -18841,23 +20154,59 @@ class Api:
                     rva = vtable - int(base)
                     info = self.V1_CREATURE_VTABLE_INFO.get(rva)
                     # EnemyManager also owns pooled controllers, dormant
-                    # spawners and other implementation objects.  They have
-                    # no mapped creature vtable and must never be presented
-                    # as visible "其它生物" rows merely because they happen
-                    # to sit in the same manager vector.
-                    if not info or info.get("category") == "skip":
+                    # spawners and implementation objects.  Known internal
+                    # entries are never creatures, regardless of their bytes.
+                    if info and info.get("category") == "skip":
                         continue
-                    known_name = info.get("name") if info else None
-                    creature_id = str(info.get("id") or "") if info else ""
+                    known_name = None
+                    creature_id = ""
+                    creature_category = "other"
+                    type_verified = False
+                    raw_runtime_id = ""
+                    if info:
+                        creature_id = str(info.get("id") or "").strip().lower()
+                        # ``base_mob`` identifies a shared implementation
+                        # class, not the creature itself.
+                        if creature_id == "base_mob":
+                            creature_id = ""
+                        elif creature_id:
+                            known_name = info.get("name")
+                            creature_category = str(info.get("category") or "other")
+                            type_verified = True
+                    runtime_id, raw_runtime_id = self._read_runtime_creature_definition(obj)
+                    if runtime_id:
+                        creature_id = runtime_id
+                        definition = CREATURE_DEFINITIONS.get(runtime_id) or {}
+                        creature_category = _creature_category_from_definition(runtime_id, definition)
+                        known_name = CREATURE_DISPLAY_NAMES.get(runtime_id, runtime_id)
+                        type_verified = True
+                    elif not info:
+                        # An unknown vtable without a verified native ID is
+                        # most often a manager-side controller.  Do not leak
+                        # it into the creature page as a fake creature row.
+                        continue
+                    elif creature_id == "":
+                        # BaseMob itself is a real creature class, but its
+                        # concrete ID can be absent during spawn/recycle.  It
+                        # remains visible for diagnostics and is ineligible
+                        # for all type-dependent writes.
+                        known_name = "未识别生物"
+                        creature_category = "unidentified"
+                    if creature_id:
+                        known_name = CREATURE_DISPLAY_NAMES.get(creature_id, known_name)
+                    if creature_id:
+                        definition = CREATURE_DEFINITIONS.get(creature_id) or {}
+                        if not type_verified and creature_category == "other":
+                            creature_category = _creature_category_from_definition(creature_id, definition)
                     definition_hp = CREATURE_DEFINITION_HEALTH.get(creature_id)
                     x = y = col = row = None
                     coords_state = self.STATUS_UNVERIFIED
                     coords_reason = "该类型的地图坐标字段尚待定位"
                     if world_w > 0.0 and world_h > 0.0:
                         try:
-                            coord_base = obj
+                            coord_base = int(obj) + int(self.CREATURE_OBJECT_BASE_DELTA)
                             coord_x_off, coord_y_off = self.CREATURE_WORLD_X_OFF, self.CREATURE_WORLD_Y_OFF
-                            coord_label = "EnemyBase 世界坐标（+0x424/+0x428）"
+                            coord_label = "标准生物完整对象世界坐标（+0x428/+0x42C）"
                             override = self.V1_CREATURE_COORDINATE_OVERRIDES.get(rva)
                             if override:
                                 coord_x_off = int(override["x_off"])
@@ -18914,10 +20263,18 @@ class Api:
                             health_base = int(obj) + int(health_override.get("base_delta", 0))
                             if not self._pandora_pointer_ok(health_base):
                                 raise ValueError("完整生物对象地址无效")
-                            candidate_hp = self._read_secure_float(health_base + int(health_override["hp_off"]),
-                                                                   minimum=0.0, maximum=10000.0)
-                            candidate_max = self._read_secure_float(health_base + int(health_override["max_hp_off"]),
-                                                                    minimum=0.01, maximum=10000.0)
+                            value_type = str(health_override.get("value_type") or "secure_float")
+                            if value_type == "float":
+                                candidate_hp = float(pm.read_float(health_base + int(health_override["hp_off"])))
+                                candidate_max = float(pm.read_float(health_base + int(health_override["max_hp_off"])))
+                                if not (math.isfinite(candidate_hp) and math.isfinite(candidate_max) and
+                                        0.0 <= candidate_hp <= 10000.0 and 0.01 <= candidate_max <= 10000.0):
+                                    raise ValueError("普通生命值不是有效有限数")
+                            else:
+                                candidate_hp = self._read_secure_float(health_base + int(health_override["hp_off"]),
+                                                                       minimum=0.0, maximum=10000.0)
+                                candidate_max = self._read_secure_float(health_base + int(health_override["max_hp_off"]),
+                                                                        minimum=0.01, maximum=10000.0)
                             if (candidate_hp is None or candidate_max is None or
                                     not math.isfinite(float(candidate_hp)) or not math.isfinite(float(candidate_max)) or
                                     candidate_hp < 0.0 or candidate_max <= 0.0 or candidate_hp > candidate_max + 0.05):
@@ -18926,7 +20283,28 @@ class Api:
                             hp_state = self.STATUS_VERIFIED
                             hp_reason = str(health_override["label"])
                         except Exception as health_exc:
-                            hp_reason = "野猪血量读取失败：%s" % health_exc
+                            hp_reason = "生命值读取失败：%s" % health_exc
+                    # Several Two Fortresses BaseMob variants deliberately
+                    # inherit an empty saved-name field.  Resolve only exact
+                    # signatures observed in the live manager and leave every
+                    # unknown combination visibly unclassified.
+                    if rva == 0xB9BBF0 and not type_verified and hp_max is not None:
+                        try:
+                            signature = (
+                                int(round(float(hp_max))),
+                                int(pm.read_int(obj + 0x2DC) or 0) & 0xFFFFFFFF,
+                                int(pm.read_int(obj + 0x2E0) or 0) & 0xFFFFFFFF,
+                                int(pm.read_int(obj + 0x2E4) or 0) & 0xFFFFFFFF,
+                                int(pm.read_int(obj + 0x2E8) or 0) & 0xFFFFFFFF,
+                            )
+                            signature_info = self.V1_BASE_MOB_SIGNATURE_NAMES.get(signature)
+                            if signature_info:
+                                known_name, creature_id, creature_category = signature_info
+                                type_verified = True
+                                definition_hp = CREATURE_DEFINITION_HEALTH.get(creature_id)
+                                hp_reason += "；BaseMob 类型由最大生命与阵营/行为签名确认"
+                        except Exception:
+                            pass
                     # A verified 0 HP object is a dead/pending-cleanup entry
                     # that EnemyManager has not removed yet.  It is not an
                     # active creature for the player's list, so hide it here
@@ -18939,9 +20317,10 @@ class Api:
                         "vtable_rva": "0x%X" % rva if 0 <= rva < 0x20000000 else None,
                         "name": known_name or "未命名生物对象",
                         "creature_id": creature_id or None,
+                        "runtime_id_raw": raw_runtime_id or None,
                         "definition_hp": definition_hp,
-                        "type_verified": bool(known_name),
-                        "category": info.get("category") if info else "other",
+                        "type_verified": bool(type_verified),
+                        "category": creature_category,
                         "status": "EnemyManager 活动列表",
                         "x": x, "y": y,
                         "col": col if x is not None and y is not None else None,
@@ -19048,17 +20427,25 @@ class Api:
                     record.update({"x": None, "y": None, "col": None, "row": None,
                                    "coords_state": self.STATUS_UNVERIFIED,
                                    "coords_reason": "宠物坐标结构尚未通过稳定读数校验"})
-                hp_candidates = ((0x7C, 0xAC), (0x424+0x7C, 0x424+0xAC))
-                for hp_off, max_off in hp_candidates:
-                    h1, m1 = self._read_secure_float(obj + hp_off, minimum=0.0, maximum=10000.0), self._read_secure_float(obj + max_off, minimum=0.01, maximum=10000.0)
-                    h2, m2 = self._read_secure_float(obj + hp_off, minimum=0.0, maximum=10000.0), self._read_secure_float(obj + max_off, minimum=0.01, maximum=10000.0)
-                    if (h1 is not None and m1 is not None and h2 is not None and m2 is not None
-                            and abs(float(h1)-float(h2)) <= 0.05 and abs(float(m1)-float(m2)) <= 0.05
-                            and 0.0 <= float(h1) <= float(m1) + 0.05):
-                        record.update({"hp": round(float(h1), 2), "hp_max": round(float(m1), 2),
-                                       "hp_state": self.STATUS_VERIFIED,
-                                       "hp_reason": "宠物 SecureFloat 当前生命 / 最大生命"})
-                        break
+                # The first two candidate layouts were only probes.  The
+                # verified live layout is Pet+0x190 / Pet+0x1C0; retain the
+                # duplicated-copy and range checks before exposing or writing
+                # either value.
+                h1 = self._read_secure_float(obj + self.PET_HEALTH_OFF,
+                                             minimum=0.0, maximum=10000.0)
+                m1 = self._read_secure_float(obj + self.PET_MAX_HEALTH_OFF,
+                                             minimum=0.01, maximum=10000.0)
+                h2 = self._read_secure_float(obj + self.PET_HEALTH_OFF,
+                                             minimum=0.0, maximum=10000.0)
+                m2 = self._read_secure_float(obj + self.PET_MAX_HEALTH_OFF,
+                                             minimum=0.01, maximum=10000.0)
+                if (h1 is not None and m1 is not None and h2 is not None and m2 is not None
+                        and abs(float(h1)-float(h2)) <= 0.05
+                        and abs(float(m1)-float(m2)) <= 0.05
+                        and 0.0 <= float(h1) <= float(m1) + 0.05):
+                    record.update({"hp": round(float(h1), 2), "hp_max": round(float(m1), 2),
+                                   "hp_state": self.STATUS_VERIFIED,
+                                   "hp_reason": "宠物 SecureFloat 当前生命 / 最大生命（+0x190 / +0x1C0）"})
                 if "hp_state" not in record:
                     record.update({"hp": None, "hp_state": self.STATUS_UNVERIFIED,
                                    "hp_reason": "宠物当前血量字段尚未通过稳定读数校验；仅显示本地定义上限"})
@@ -19073,6 +20460,249 @@ class Api:
             return record
         except Exception:
             return None
+
+    def _read_pet_health_pair(self, address):
+        """Read one Pet's verified current/max health pair."""
+        try:
+            address = int(address)
+            current = self._read_secure_float(address + self.PET_HEALTH_OFF,
+                                               minimum=0.0, maximum=10000.0)
+            maximum = self._read_secure_float(address + self.PET_MAX_HEALTH_OFF,
+                                               minimum=0.01, maximum=10000.0)
+            current_again = self._read_secure_float(address + self.PET_HEALTH_OFF,
+                                                     minimum=0.0, maximum=10000.0)
+            maximum_again = self._read_secure_float(address + self.PET_MAX_HEALTH_OFF,
+                                                     minimum=0.01, maximum=10000.0)
+            if (current is None or maximum is None or current_again is None or maximum_again is None
+                    or abs(float(current) - float(current_again)) > 0.05
+                    or abs(float(maximum) - float(maximum_again)) > 0.05
+                    or float(current) < 0.0 or float(maximum) <= 0.0
+                    or float(current) > float(maximum) + 0.05):
+                return None
+            return {"current": float(current), "maximum": float(maximum)}
+        except Exception:
+            return None
+
+    def _validate_pet_health_target(self, address):
+        """Revalidate a live Pet before a health write."""
+        if not connected or not pm:
+            return None, "请先连接游戏并进入已载入的存档"
+        if self._detect_v2():
+            return None, "宠物生命修改目前仅验证了 Steam 原版"
+        try:
+            address = int(address)
+            base = int(get_base())
+            pet_vtable = base + self.PET_DIRECT_VTABLE_RVA
+            component_vtable = base + self.V1_PET_COMPONENT_VTABLE_RVA
+            if not self._pandora_pointer_ok(address):
+                return None, "目标宠物地址已失效，请刷新宠物列表"
+            if int(pm.read_int(address) or 0) != pet_vtable:
+                return None, "目标不是当前版本的宠物主对象"
+            raw = pm.read_bytes(address + self.PET_DIRECT_TYPE_OFF, 16) or b""
+            pet_type = bytes(raw).split(b"\0", 1)[0].decode("ascii", "ignore").strip().lower()
+            if pet_type not in self.PET_DIRECT_QUEUE_TYPES:
+                return None, "目标宠物类型未通过校验"
+            component = address + self.PET_COMPONENT_OFF
+            if int(pm.read_int(component) or 0) != component_vtable:
+                return None, "目标宠物的内部组件已失效"
+            active = self._read_active_pet_addresses(base)
+            if active is not None and address not in active:
+                return None, "目标宠物已不在当前活动实体列表"
+            pair = self._read_pet_health_pair(address)
+            if not pair:
+                return None, "目标宠物生命双副本读取不一致"
+            return {"address": address, "pet_type": pet_type, "base": base,
+                    "component": component, "current": pair["current"],
+                    "maximum": pair["maximum"]}, ""
+        except Exception as exc:
+            return None, "读取目标宠物生命失败：%s" % exc
+
+    def set_pet_health(self, address, value):
+        """Set one live Pet's current health, preserving its live maximum."""
+        if not connected or not pm:
+            return {"ok": False, "error": "请先连接游戏"}
+        guard = self._require_safe_write("宠物生命值")
+        if guard:
+            return {"ok": False, "error": guard}
+        try:
+            requested = float(value)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "宠物生命必须是数字"}
+        if not math.isfinite(requested) or requested < 0.0:
+            return {"ok": False, "error": "宠物生命必须是大于等于 0 的有限数字"}
+        target, error = self._validate_pet_health_target(address)
+        if not target:
+            return {"ok": False, "error": error}
+        if requested > target["maximum"] + 0.0001:
+            return {"ok": False, "error": "当前生命不能超过最大生命 %.2f" % target["maximum"]}
+
+        def write_and_verify(snapshot):
+            fresh, fresh_error = self._validate_pet_health_target(target["address"])
+            if not fresh:
+                raise RuntimeError(fresh_error or "目标宠物已失效")
+            if requested > fresh["maximum"] + 0.0001:
+                raise RuntimeError("当前生命超过实时最大生命")
+            address_value = int(fresh["address"]) + self.PET_HEALTH_OFF
+            snapshot(address_value, 16)
+            self._write_secure_float(address_value, requested)
+            actual = self._read_secure_float(address_value, minimum=0.0, maximum=10000.0)
+            if actual is None or abs(float(actual) - requested) > 0.05:
+                raise RuntimeError("宠物生命写后读回不一致")
+            return {"before": round(float(fresh["current"]), 2),
+                    "after": round(float(actual), 2),
+                    "maximum": round(float(fresh["maximum"]), 2),
+                    "address": int(fresh["address"]),
+                    "pet_type": fresh["pet_type"]}
+
+        ok, result, transaction_error = self._paused_memory_transaction(write_and_verify)
+        if not ok:
+            return {"ok": False, "error": transaction_error or "宠物生命修改失败"}
+        return {"ok": True, "changed": True, "readback_ok": True, **(result or {})}
+
+    def set_creature_health_batch(self, category, stable_ids=None):
+        """Set verified live monster/other-creature health to zero."""
+        if not connected or not pm:
+            return {"ok": False, "error": "请先连接游戏"}
+        guard = self._require_safe_write("批量生物生命归零")
+        if guard:
+            return {"ok": False, "error": guard}
+        category = str(category or "").strip().lower()
+        if category not in ("monster", "other"):
+            return {"ok": False, "error": "批量生命归零只允许怪物或其它生物分类"}
+        if stable_ids is None:
+            stable_ids = []
+        if not isinstance(stable_ids, (list, tuple)):
+            return {"ok": False, "error": "目标列表格式无效"}
+        requested = set()
+        for raw_id in stable_ids:
+            value = str(raw_id or "").strip()
+            if not value.startswith("monster:"):
+                continue
+            try:
+                address = int(value.split(":", 1)[1], 0)
+            except (TypeError, ValueError):
+                continue
+            if self._pandora_pointer_ok(address):
+                requested.add(address)
+        if not requested:
+            return {"ok": False, "error": "没有可处理的已验证生物"}
+
+        def write_and_verify(snapshot):
+            base = int(get_base())
+            rows, read_error = self._read_active_monster_records(base)
+            if rows is None:
+                raise RuntimeError(read_error or "无法读取当前活动生物列表")
+            count = 0
+            skipped = 0
+            before = {}
+            after = {}
+            labels = []
+            for row in rows:
+                address = int(row.get("address_value", 0) or 0)
+                if address not in requested or row.get("category") != category:
+                    continue
+                try:
+                    rva = int(str(row.get("vtable_rva") or ""), 0)
+                except (TypeError, ValueError):
+                    skipped += 1
+                    continue
+                health = self.V1_CREATURE_HEALTH_OVERRIDES.get(rva)
+                if not health or row.get("hp_state") != self.STATUS_VERIFIED:
+                    skipped += 1
+                    continue
+                expected_vtable = base + rva
+                if int(pm.read_int(address) or 0) != expected_vtable:
+                    skipped += 1
+                    continue
+                health_base = address + int(health.get("base_delta", 0))
+                if not self._pandora_pointer_ok(health_base):
+                    skipped += 1
+                    continue
+                value_type = str(health.get("value_type") or "secure_float")
+                hp_address = health_base + int(health["hp_off"])
+                if value_type == "float":
+                    live_current = float(pm.read_float(hp_address))
+                    if not math.isfinite(live_current) or live_current < 0.0 or live_current > 10000.0:
+                        skipped += 1
+                        continue
+                    snapshot(hp_address, 4)
+                    pm.write_float(hp_address, 0.0)
+                    actual = float(pm.read_float(hp_address))
+                else:
+                    live_current = self._read_secure_float(hp_address, minimum=0.0, maximum=10000.0)
+                    if live_current is None:
+                        skipped += 1
+                        continue
+                    snapshot(hp_address, 16)
+                    self._write_secure_float(hp_address, 0.0)
+                    actual = self._read_secure_float(hp_address, minimum=0.0, maximum=10000.0)
+                if actual is None or abs(float(actual)) > 0.05:
+                    raise RuntimeError("%s 生命写后读回不一致" % (row.get("name") or hex(address)))
+                before[str(address)] = round(float(live_current), 2)
+                after[str(address)] = 0.0
+                labels.append(str(row.get("name") or hex(address)))
+                count += 1
+            if count <= 0:
+                raise RuntimeError("当前列表中的目标均已失效或未通过生命结构校验")
+            return {"count": count, "skipped": skipped, "before": before,
+                    "after": after, "labels": labels}
+
+        ok, result, transaction_error = self._paused_memory_transaction(write_and_verify)
+        if not ok:
+            return {"ok": False, "error": transaction_error or "批量生物生命归零失败"}
+        result = result or {}
+        generation, pm_obj = self._runtime_lock_worker_context()
+        history = self._record_operation(
+            "runtime_creature_batch_health", "runtime",
+            {"category": category, "count": int(result.get("count", 0))},
+            "生物生命归零", result.get("before", {}), result.get("after", {}),
+            True, generation, getattr(pm_obj, "process_id", None),
+            {"names": result.get("labels", []), "skipped": int(result.get("skipped", 0)),
+             "note": "仅处理当前 EnemyManager 中已映射且生命结构已验证的活动生物。"})
+        return {"ok": True, "count": int(result.get("count", 0)),
+                "skipped": int(result.get("skipped", 0)), "readback_ok": True,
+                "operation_id": history.get("id")}
+
+    def heal_all_pets(self):
+        """Restore every currently active Pet to its own live maximum health."""
+        if not connected or not pm:
+            return {"ok": False, "error": "请先连接游戏"}
+        guard = self._require_safe_write("全体宠物恢复")
+        if guard:
+            return {"ok": False, "error": guard}
+
+        def write_and_verify(snapshot):
+            base = int(get_base())
+            active = self._read_active_pet_addresses(base)
+            if active is None:
+                raise RuntimeError("无法读取当前活动宠物列表")
+            pets = self._scan_live_pets(base)
+            count = 0
+            skipped = 0
+            for row in pets:
+                address = int(row.get("address", 0) or 0)
+                if not address or address not in active:
+                    skipped += 1
+                    continue
+                pair = self._read_pet_health_pair(address)
+                if not pair:
+                    skipped += 1
+                    continue
+                health_address = address + self.PET_HEALTH_OFF
+                snapshot(health_address, 16)
+                self._write_secure_float(health_address, pair["maximum"])
+                actual = self._read_secure_float(health_address, minimum=0.0, maximum=10000.0)
+                if actual is None or abs(float(actual) - float(pair["maximum"])) > 0.05:
+                    raise RuntimeError("宠物 %s 生命写后读回不一致" % hex(address))
+                count += 1
+            return {"count": count, "skipped": skipped}
+
+        ok, result, transaction_error = self._paused_memory_transaction(write_and_verify)
+        if not ok:
+            return {"ok": False, "error": transaction_error or "全体宠物恢复失败"}
+        result = result or {}
+        return {"ok": True, "count": int(result.get("count", 0)),
+                "skipped": int(result.get("skipped", 0)), "readback_ok": True}
 
     def _scan_live_pets(self, base):
         try:
@@ -20042,6 +21672,516 @@ class Api:
             return {"ok": False, "state": self.STATUS_FAILED,
                     "error": "其它功能写入失败：%s" % e}
 
+    # ------------------------------------------------------------------
+    # Player magic-portal duration multiplier
+    # ------------------------------------------------------------------
+    # These are the two duration calculations from the translated CT table.
+    # They are deliberately signature-located instead of using a fixed RVA:
+    # the table's hook is for the player-placed magic portal, not the hostile
+    # wave portal handled by _ensure_wave_portal_controller().
+    _MAGIC_PORTAL_DURATION_AOBS = (
+        ("calc_float", "D9 9F ?? ?? 00 00 C6 45 ?? 00 68 ?? ?? ?? ?? 8D 4D ?? C7 ?? ?? 00 00 00 00", 6),
+        ("calc_sse", "F3 0F 59 CC F3 0F 58 CB 0F 2F D1", 8),
+    )
+
+    @staticmethod
+    def _parse_aob_pattern(pattern_text):
+        values, mask = [], []
+        for token in str(pattern_text).split():
+            if token in ("?", "??"):
+                values.append(0); mask.append(0)
+            else:
+                values.append(int(token, 16)); mask.append(1)
+        return bytes(values), bytes(mask)
+
+    @staticmethod
+    def _encode_near_jump(source, target, size):
+        if int(size) < 5:
+            raise ValueError("magic portal hook is shorter than a near jump")
+        displacement = int(target) - (int(source) + 5)
+        return b"\xE9" + struct.pack("<i", displacement) + b"\x90" * (int(size) - 5)
+
+    def _locate_magic_portal_duration_sites(self):
+        text, error = self._module_text_section()
+        if text is None:
+            return None, error
+        sites = {}
+        for name, pattern_text, patch_size in self._MAGIC_PORTAL_DURATION_AOBS:
+            pattern, mask = self._parse_aob_pattern(pattern_text)
+            hits = self._masked_signature_matches(text["bytes"], pattern, mask, 2)
+            if len(hits) != 1:
+                return None, "%s 特征码%s" % (name, "未唯一命中" if hits else "未命中")
+            site = int(get_base()) + int(text["rva"]) + int(hits[0])
+            original = bytes(pm.read_bytes(site, int(patch_size)))
+            if not all(not mask[index] or original[index] == pattern[index]
+                       for index in range(int(patch_size))):
+                return None, "%s 原始指令校验失败" % name
+            sites[name] = {"address": site, "original": original, "size": int(patch_size)}
+        return sites, ""
+
+    def _build_magic_portal_duration_code(self, cave, data, sites):
+        enable = int(data)
+        factor = int(data) + 4
+        code = bytearray()
+        entries = {}
+
+        def add_cmp_and_factor(kind):
+            entry = int(cave) + len(code)
+            entries[kind] = entry
+            code.extend(b"\x83\x3D" + struct.pack("<I", enable) + b"\x01")
+            jne_disp_pos = len(code)
+            code.extend(b"\x75\x00")
+            if kind == "calc_float":
+                code.extend(b"\xD8\x0D" + struct.pack("<I", factor))
+            else:
+                code.extend(b"\xF3\x0F\x59\x0D" + struct.pack("<I", factor))
+            skip = len(code)
+            displacement = skip - (jne_disp_pos + 2)
+            if not -128 <= displacement <= 127:
+                raise ValueError("magic portal conditional jump out of range")
+            code[jne_disp_pos + 1] = displacement & 0xFF
+            original = sites[kind]["original"]
+            code.extend(original)
+            return entry
+
+        for kind in ("calc_float", "calc_sse"):
+            add_cmp_and_factor(kind)
+            site = int(sites[kind]["address"])
+            return_address = site + int(sites[kind]["size"])
+            jump_source = int(cave) + len(code)
+            code.extend(self._encode_near_jump(jump_source, return_address, 5))
+        return bytes(code), entries
+
+    def _ensure_magic_portal_duration_controller(self):
+        if not connected or pm is None:
+            return None, "未连接游戏"
+        process_id = int(getattr(pm, "process_id", 0) or 0)
+        module_base = int(get_base() or 0)
+        with self._magic_portal_duration_lock:
+            current = self._magic_portal_duration_controller
+            if current and current.get("pid") == process_id and current.get("base") == module_base:
+                live = True
+                for name, row in current["sites"].items():
+                    if pm.read_bytes(row["address"], row["size"]) != current["patches"][name]:
+                        live = False
+                        break
+                if live:
+                    return current, ""
+                self._magic_portal_duration_controller = None
+            sites, error = self._locate_magic_portal_duration_sites()
+            if sites is None:
+                return None, error
+            cave = int(pymem.memory.allocate_memory(pm.process_handle, 0x1000))
+            data = cave + 0x300
+            code, entries = self._build_magic_portal_duration_code(cave, data, sites)
+            pm.write_bytes(cave, code, len(code))
+            pm.write_bytes(data, struct.pack("<If", 0, 1.0), 8)
+            planned = []
+            for name, row in sites.items():
+                patch = self._encode_near_jump(row["address"], entries[name], row["size"])
+                planned.append((name, row, patch))
+            handle = self._suspend(process_id)
+            if not handle:
+                return None, "无法暂停游戏以安全安装魔法传送门倍率控制器"
+            written = []
+            try:
+                for name, row, patch in planned:
+                    if pm.read_bytes(row["address"], row["size"]) != row["original"]:
+                        raise RuntimeError("%s 代码已变化" % name)
+                    pm.write_bytes(row["address"], patch, len(patch))
+                    written.append((row["address"], row["original"], patch))
+                    if pm.read_bytes(row["address"], len(patch)) != patch:
+                        raise RuntimeError("%s 写后读回失败" % name)
+            except Exception:
+                for address, original, _patch in reversed(written):
+                    try:
+                        pm.write_bytes(address, original, len(original))
+                    except Exception:
+                        pass
+                return None, "安装魔法传送门倍率控制器失败，已回滚：%s" % str(sys.exc_info()[1])
+            finally:
+                self._resume(handle)
+            controller = {"pid": process_id, "base": module_base, "cave": cave, "data": data,
+                          "sites": sites, "patches": {name: patch for name, _row, patch in planned},
+                          "enable": data, "factor": data + 4}
+            self._magic_portal_duration_controller = controller
+            return controller, ""
+
+    def get_magic_portal_duration_multiplier(self):
+        if not connected or pm is None:
+            return {"ok": False, "state": self.STATUS_DISCONNECTED, "error": "未连接游戏"}
+        try:
+            current = self._magic_portal_duration_controller
+            if current and int(current.get("pid", 0)) == int(pm.process_id):
+                enabled, factor = struct.unpack("<If", bytes(pm.read_bytes(current["data"], 8)))
+                return {"ok": True, "state": self.STATUS_VERIFIED, "installed": True,
+                        "enabled": bool(enabled), "value": float(factor), "verified": True}
+            sites, error = self._locate_magic_portal_duration_sites()
+            return {"ok": bool(sites), "state": self.STATUS_VERIFIED if sites else self.STATUS_UNSUPPORTED,
+                    "installed": False, "enabled": False, "value": 1.0,
+                    "available": bool(sites), "error": "" if sites else error}
+        except Exception as exc:
+            return {"ok": False, "state": self.STATUS_FAILED, "error": "读取魔法传送门倍率失败：%s" % exc}
+
+    def set_magic_portal_duration_multiplier(self, value, enabled=True):
+        if not connected or pm is None:
+            return {"ok": False, "state": self.STATUS_DISCONNECTED, "error": "未连接游戏"}
+        try:
+            value = float(value)
+            if not 0.01 <= value <= 1000.0:
+                return {"ok": False, "state": self.STATUS_FAILED, "error": "倍率必须在 0.01～1000 之间"}
+            controller, error = self._ensure_magic_portal_duration_controller()
+            if not controller:
+                return {"ok": False, "state": self.STATUS_UNSUPPORTED, "error": error}
+            handle = self._suspend(pm.process_id)
+            if not handle:
+                return {"ok": False, "state": self.STATUS_FAILED, "error": "无法暂停游戏，未写入倍率"}
+            try:
+                pm.write_bytes(controller["data"], struct.pack("<If", 1 if enabled else 0, value), 8)
+                actual_enabled, actual_value = struct.unpack("<If", bytes(pm.read_bytes(controller["data"], 8)))
+            finally:
+                self._resume(handle)
+            return {"ok": True, "state": self.STATUS_VERIFIED, "installed": True,
+                    "enabled": bool(actual_enabled), "value": float(actual_value), "verified": True,
+                    "message": "魔法传送门持续时间倍率已写入并读回校验"}
+        except Exception as exc:
+            return {"ok": False, "state": self.STATUS_FAILED, "error": "写入魔法传送门倍率失败：%s" % exc}
+
+    def _dispose_magic_portal_duration_controller(self):
+        with self._magic_portal_duration_lock:
+            controller = self._magic_portal_duration_controller
+            if not controller or not pm:
+                self._magic_portal_duration_controller = None
+                return True
+            try:
+                handle = self._suspend(int(pm.process_id))
+                if not handle:
+                    return False
+                try:
+                    for name, row in controller.get("sites", {}).items():
+                        address = int(row["address"])
+                        patch = controller["patches"].get(name)
+                        if patch and pm.read_bytes(address, len(patch)) == patch:
+                            pm.write_bytes(address, row["original"], len(row["original"]))
+                    return True
+                finally:
+                    self._resume(handle)
+            except Exception:
+                return False
+            finally:
+                self._magic_portal_duration_controller = None
+
+    # ------------------------------------------------------------------
+    # Verified CraftWorld v1.11 auxiliary controls
+    # ------------------------------------------------------------------
+    # These are the remaining scalar controls from the supplied CT table.
+    # They are located in the live .text section on every session; no table
+    # RVA is trusted.  The two already implemented controls (infinite mana
+    # and dwarf god mode) remain in the ordinary feature patch registry.
+    _CTW_ENHANCEMENT_SPECS = {
+        "resource_floor": {"name": "资源与金币保底", "pattern": "8B 8E ?? ?? 00 00 33 D2 33 8E ?? ?? 00 00 8B 86 ?? ?? 00 00 33 86 ?? ?? 00 00", "size": 26, "mode": "resource"},
+        "carry_capacity_multiplier": {"name": "搬运容量倍率", "pattern": "8B 99 ?? ?? 00 00 56 57 8D B1 ?? ?? 00 00", "size": 6, "mode": "capacity", "default": 2.0},
+        "run_speed_multiplier": {"name": "移动速度倍率", "pattern": "D8 8E ?? ?? 00 00 D9 9E ?? ?? 00 00 74 ?? F3 0F 10", "size": 6, "mode": "fpu_before", "default": 2.0},
+        "climb_speed_multiplier": {"name": "攀爬速度倍率", "pattern": "F3 0F 11 87 ?? ?? 00 00 7E ?? F3 0F 58 05", "size": 8, "mode": "xmm0_before", "default": 2.0},
+        "hunger_rate_multiplier": {"name": "饥饿速度倍率", "pattern": "D8 65 ?? 51 8D 8F ?? ?? 00 00 D9 1C 24 E8 ?? ?? ?? ?? 83", "size": 10, "mode": "hunger", "default": 1.0},
+        "worker_spawn_multiplier": {"name": "矮人生成速度倍率", "pattern": "F3 0F 5C 45 ?? F3 0F 11 47 ?? A1", "size": 5, "mode": "spawn", "default": 1.0},
+        "build_time_multiplier": {"name": "建造时间倍率", "pattern": "F3 0F 11 8E ?? ?? 00 00 76 ?? F3 0F 59 0D ?? ?? C5 00", "size": 10, "mode": "xmm1_before", "default": 0.01},
+        "dig_time_multiplier": {"name": "挖掘时间倍率", "pattern": "D8 8D ?? ?? FF FF 85 F6", "size": 6, "mode": "fpu_after", "default": 0.01},
+        "craft_speed_multiplier": {"name": "制作速度倍率", "pattern": "0F 57 C9 F3 0F 5C 45 ?? 0F 2F C8 F3 0F 11 87 ?? ?? 00 00 0F 82 ?? ?? ?? ?? C7 87 ?? ?? 00 00 ?? ?? ?? ?? A1 2C 24 E8 00", "size": 8, "mode": "field_before", "default": 10.0},
+        "pyramid_spell_limit": {"name": "忽略金字塔法术限制", "pattern": "E8 ?? ?? ?? ?? 83 C4 08 84 C0 0F 84 9F 00 00 00 6A 00 6A 01 6A 01", "size": 5, "mode": "call_flag"},
+        "explosion_radius_multiplier": {"name": "爆炸范围倍率", "pattern": "D9 5D ?? F3 0F 2C 75 ?? C7 45 ?? 00 00 00 00", "size": 8, "mode": "fpu_before", "default": 2.0},
+        "spawn_marker_spell_limit": {"name": "忽略召唤标记法术限制", "pattern": "E8 ?? ?? ?? ?? 80 BD ?? ?? FF FF 00 0F 85 ?? ?? 00 00 8B 0D", "size": 5, "mode": "marker_flag"},
+        "damage_multiplier": {"name": "伤害倍率", "pattern": "F3 0F 58 C1 F3 0F 11 45 ?? D9 45 ?? 8B 4D", "size": 9, "mode": "xmm0_after4", "default": 2.0},
+        "item_skill_gain_multiplier": {"name": "物品使用技能经验倍率", "pattern": "F3 0F 58 45 ?? F3 0F 2C 45 ?? F3 0F 11 45 ?? 8B 4D", "size": 5, "mode": "xmm0_before", "default": 2.0},
+    }
+
+    def _locate_ctw_enhancement_sites(self):
+        """Locate all remaining CT features once for the current process."""
+        process_id = int(getattr(pm, "process_id", 0) or 0) if pm else 0
+        module_base = int(get_base() or 0) if pm else 0
+        with self._ctw_enhancement_lock:
+            cached = self._ctw_enhancement_sites
+            if cached and cached.get("pid") == process_id and cached.get("base") == module_base:
+                return cached.get("sites", {}), cached.get("scan_ms", 0)
+            started = time.time()
+            text, error = self._module_text_section()
+            if text is None:
+                result = {"pid": process_id, "base": module_base, "sites": {},
+                          "errors": {key: error for key in self._CTW_ENHANCEMENT_SPECS},
+                          "scan_ms": int((time.time() - started) * 1000)}
+                self._ctw_enhancement_sites = result
+                return {}, result["scan_ms"]
+            sites, errors = {}, {}
+            payload = text["bytes"]
+            for key, spec in self._CTW_ENHANCEMENT_SPECS.items():
+                pattern, mask = self._parse_aob_pattern(spec["pattern"])
+                hits = self._masked_signature_matches(payload, pattern, mask, 2)
+                if len(hits) != 1:
+                    errors[key] = "%s特征码%s" % (spec["name"], "未命中" if not hits else "不唯一")
+                    continue
+                address = int(get_base()) + int(text["rva"]) + int(hits[0])
+                original = bytes(pm.read_bytes(address, int(spec["size"])))
+                if not all(not mask[index] or original[index] == pattern[index]
+                           for index in range(int(spec["size"]))):
+                    errors[key] = "%s原始指令校验失败" % spec["name"]
+                    continue
+                sites[key] = {"address": address, "original": original,
+                              "size": int(spec["size"]), "mode": spec["mode"]}
+            result = {"pid": process_id, "base": module_base, "sites": sites,
+                      "errors": errors, "scan_ms": int((time.time() - started) * 1000)}
+            self._ctw_enhancement_sites = result
+            return sites, result["scan_ms"]
+
+    @staticmethod
+    def _ctw_patch_call(source, target):
+        return b"\xE8" + struct.pack("<i", int(target) - (int(source) + 5))
+
+    @staticmethod
+    def _ctw_patch_short_jump(code, position, target):
+        displacement = int(target) - (int(position) + 2)
+        if not -128 <= displacement <= 127:
+            raise ValueError("CTW 辅助控制分支距离超出范围")
+        code[int(position) + 1] = displacement & 0xFF
+
+    def _build_ctw_enhancement_code(self, key, cave, data, site):
+        spec = self._CTW_ENHANCEMENT_SPECS[key]
+        mode = spec["mode"]
+        original = bytes(site["original"])
+        factor = int(data) + 4
+        enable = int(data)
+        code = bytearray()
+
+        def guard(body):
+            code.extend(b"\x83\x3D" + struct.pack("<I", enable) + b"\x01")
+            jump = len(code)
+            code.extend(b"\x75\x00")
+            body()
+            self._ctw_patch_short_jump(code, jump, len(code))
+
+        def fmul():
+            code.extend(b"\xD8\x0D" + struct.pack("<I", factor))
+
+        def mulss(reg):
+            code.extend(b"\xF3\x0F\x59" + (b"\x05" if reg == 0 else b"\x0D") + struct.pack("<I", factor))
+
+        if mode == "resource":
+            code.extend(b"\x57")
+            code.extend(original)
+            code.extend(b"\x83\x3D" + struct.pack("<I", enable) + b"\x01")
+            skip_resource = len(code); code.extend(b"\x75\x00")
+            code.extend(b"\x8B\x3D" + struct.pack("<I", int(data) + 4))
+            code.extend(b"\x83\xBE\x6C\x00\x00\x00\x05")
+            skip_coin_kind = len(code); code.extend(b"\x75\x00")
+            code.extend(b"\x81\xBE\x5C\x00\x00\x00\x6D\x6F\x6E\x65")
+            skip_coin_name = len(code); code.extend(b"\x75\x00")
+            code.extend(b"\x83\x3D" + struct.pack("<I", int(data) + 8) + b"\x01")
+            skip_coin_flag = len(code); code.extend(b"\x75\x00")
+            code.extend(b"\x8B\x3D" + struct.pack("<I", int(data) + 12))
+            amount_start = len(code)
+            code.extend(b"\x85\xC0")
+            skip_zero = len(code); code.extend(b"\x74\x00")
+            code.extend(b"\x3B\xC7")
+            skip_enough = len(code); code.extend(b"\x7D\x00")
+            code.extend(b"\x8B\xCF\x89\x8E" + original[2:6])
+            code.extend(b"\x8B\xCF\x89\x86" + original[16:20])
+            end = len(code)
+            for pos in (skip_resource, skip_coin_flag, skip_zero, skip_enough):
+                self._ctw_patch_short_jump(code, pos, end)
+            self._ctw_patch_short_jump(code, skip_coin_kind, amount_start)
+            self._ctw_patch_short_jump(code, skip_coin_name, amount_start)
+            code.extend(b"\x5F")
+        elif mode == "capacity":
+            code.extend(original)
+            def body():
+                code.extend(b"\x53\xDB\x04\x24"); fmul(); code.extend(b"\xDB\x1C\x24\x5B")
+            guard(body)
+        elif mode == "fpu_before":
+            guard(fmul); code.extend(original)
+        elif mode == "fpu_after":
+            code.extend(original); guard(fmul)
+        elif mode == "xmm0_before":
+            guard(lambda: mulss(0)); code.extend(original)
+        elif mode == "xmm1_before":
+            guard(lambda: mulss(1)); code.extend(original)
+        elif mode == "xmm0_after4":
+            code.extend(original[:4]); guard(lambda: mulss(0)); code.extend(original[4:])
+        elif mode == "hunger":
+            disp = original[2]
+            def body():
+                code.extend(b"\xD9\x45" + bytes((disp,))); fmul(); code.extend(b"\xD9\x5D" + bytes((disp,)))
+            guard(body); code.extend(original)
+        elif mode == "spawn":
+            disp = original[4]
+            def body():
+                code.extend(b"\xD9\x45" + bytes((disp,))); fmul(); code.extend(b"\xD9\x5D" + bytes((disp,)))
+            guard(body); code.extend(original)
+        elif mode == "field_before":
+            disp = original[7]
+            def body():
+                code.extend(b"\xD9\x45" + bytes((disp,))); fmul(); code.extend(b"\xD9\x5D" + bytes((disp,)))
+            guard(body); code.extend(original)
+        elif mode in ("call_flag", "marker_flag"):
+            target = int(site["address"]) + 5 + struct.unpack_from("<i", original, 1)[0]
+            call_source = int(cave) + len(code)
+            code.extend(self._ctw_patch_call(call_source, target))
+            if mode == "call_flag":
+                code.extend(b"\x85\xC0")
+                skip_zero = len(code)
+                code.extend(b"\x74\x00")
+                code.extend(b"\x31\xC0")
+                self._ctw_patch_short_jump(code, skip_zero, len(code))
+            else:
+                # The patch itself is only the five-byte CALL; the operand
+                # used by the following marker check lives immediately after
+                # that patch and must be read from the live instruction.
+                disp = struct.unpack("<i", bytes(pm.read_bytes(int(site["address"]) + 7, 4)))[0]
+                code.extend(b"\x83\x3D" + struct.pack("<I", enable) + b"\x01")
+                skip_flag = len(code); code.extend(b"\x75\x00")
+                code.extend(b"\xC6\x85" + struct.pack("<i", disp) + b"\x00")
+                self._ctw_patch_short_jump(code, skip_flag, len(code))
+        else:
+            raise ValueError("未知的 CTW 辅助控制模式：%s" % mode)
+        return_address = int(site["address"]) + int(site["size"])
+        jump_source = int(cave) + len(code)
+        code.extend(self._encode_near_jump(jump_source, return_address, 5))
+        return bytes(code)
+
+    def _ensure_ctw_enhancement_controller(self, key):
+        if not connected or pm is None:
+            return None, "未连接游戏"
+        if key not in self._CTW_ENHANCEMENT_SPECS:
+            return None, "未知的 CTW 辅助功能"
+        with self._ctw_enhancement_lock:
+            current = self._ctw_enhancement_controllers.get(key)
+            if current:
+                row = current["site"]
+                if pm.read_bytes(row["address"], row["size"]) == current["patch"]:
+                    return current, ""
+                self._ctw_enhancement_controllers.pop(key, None)
+            sites, _scan_ms = self._locate_ctw_enhancement_sites()
+            site = sites.get(key)
+            if not site:
+                errors = self._ctw_enhancement_sites.get("errors", {}) if self._ctw_enhancement_sites else {}
+                return None, errors.get(key, "当前版本未定位该功能")
+            process_id = int(pm.process_id)
+            cave = int(pymem.memory.allocate_memory(pm.process_handle, 0x1000))
+            data = cave + 0x300
+            spec = self._CTW_ENHANCEMENT_SPECS[key]
+            if spec["mode"] == "resource":
+                pm.write_bytes(data, struct.pack("<iiii", 0, 85, 0, 850), 16)
+            else:
+                pm.write_bytes(data, struct.pack("<If", 0, float(spec.get("default", 1.0))), 8)
+            code = self._build_ctw_enhancement_code(key, cave, data, site)
+            pm.write_bytes(cave, code, len(code))
+            patch = self._encode_near_jump(site["address"], cave, site["size"])
+            handle = self._suspend(process_id)
+            if not handle:
+                return None, "无法暂停游戏以安全安装该控制器"
+            try:
+                if pm.read_bytes(site["address"], site["size"]) != site["original"]:
+                    return None, "当前代码已变化，未安装该控制器"
+                pm.write_bytes(site["address"], patch, len(patch))
+                if pm.read_bytes(site["address"], len(patch)) != patch:
+                    raise RuntimeError("写后读回失败")
+            except Exception as exc:
+                try: pm.write_bytes(site["address"], site["original"], len(site["original"]))
+                except Exception: pass
+                return None, "安装控制器失败，已回滚：%s" % exc
+            finally:
+                self._resume(handle)
+            controller = {"key": key, "site": site, "patch": patch, "cave": cave,
+                          "data": data, "pid": process_id}
+            self._ctw_enhancement_controllers[key] = controller
+            return controller, ""
+
+    def get_ctw_enhancement_state(self):
+        if not connected or pm is None:
+            return {"ok": False, "error": "未连接游戏", "features": []}
+        try:
+            sites, scan_ms = self._locate_ctw_enhancement_sites()
+            errors = self._ctw_enhancement_sites.get("errors", {}) if self._ctw_enhancement_sites else {}
+            rows = []
+            for key, spec in self._CTW_ENHANCEMENT_SPECS.items():
+                row = {"key": key, "name": spec["name"], "available": key in sites,
+                       "enabled": False, "value": spec.get("default", 1.0),
+                       "state": "available" if key in sites else "unsupported",
+                       "error": errors.get(key, "")}
+                controller = self._ctw_enhancement_controllers.get(key)
+                if controller and key in sites and pm.read_bytes(controller["site"]["address"], controller["site"]["size"]) == controller["patch"]:
+                    if spec["mode"] == "resource":
+                        values = struct.unpack("<iiii", bytes(pm.read_bytes(controller["data"], 16)))
+                        row.update({"resource_enabled": bool(values[0]), "resource_min": values[1],
+                                    "coins_enabled": bool(values[2]), "coins_min": values[3], "state": "installed"})
+                    else:
+                        enabled, value = struct.unpack("<If", bytes(pm.read_bytes(controller["data"], 8)))
+                        row.update({"enabled": bool(enabled), "value": float(value), "state": "installed"})
+                rows.append(row)
+            return {"ok": True, "features": rows, "scan_ms": scan_ms,
+                    "message": "已完成当前 EXE 的唯一特征定位；未定位项保持保护"}
+        except Exception as exc:
+            return {"ok": False, "error": "读取辅助功能状态失败：%s" % exc, "features": []}
+
+    def set_ctw_enhancement(self, key, value, enabled=True):
+        if key == "resource_floor":
+            return {"ok": False, "error": "资源保底请使用专用设置接口"}
+        try:
+            value = float(value)
+            if not math.isfinite(value) or value < 0.01 or value > 1000.0:
+                return {"ok": False, "error": "倍率必须在 0.01～1000 之间"}
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "请输入有效倍率"}
+        controller, error = self._ensure_ctw_enhancement_controller(str(key))
+        if not controller:
+            return {"ok": False, "error": error}
+        handle = self._suspend(pm.process_id)
+        if not handle:
+            return {"ok": False, "error": "无法暂停游戏，未写入"}
+        try:
+            pm.write_bytes(controller["data"], struct.pack("<If", 1 if enabled else 0, value), 8)
+            actual_enabled, actual_value = struct.unpack("<If", bytes(pm.read_bytes(controller["data"], 8)))
+        finally:
+            self._resume(handle)
+        return {"ok": True, "key": str(key), "enabled": bool(actual_enabled),
+                "value": float(actual_value), "verified": True}
+
+    def set_ctw_resource_floor(self, resource_enabled, resource_min, coins_enabled, coins_min):
+        try:
+            values = (1 if resource_enabled else 0, int(resource_min),
+                      1 if coins_enabled else 0, int(coins_min))
+            if not 0 <= values[1] <= 1000000 or not 0 <= values[3] <= 1000000:
+                raise ValueError
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "资源和金币保底数量必须在 0～1000000 之间"}
+        controller, error = self._ensure_ctw_enhancement_controller("resource_floor")
+        if not controller:
+            return {"ok": False, "error": error}
+        handle = self._suspend(pm.process_id)
+        if not handle:
+            return {"ok": False, "error": "无法暂停游戏，未写入"}
+        try:
+            pm.write_bytes(controller["data"], struct.pack("<iiii", *values), 16)
+            actual = struct.unpack("<iiii", bytes(pm.read_bytes(controller["data"], 16)))
+        finally:
+            self._resume(handle)
+        return {"ok": True, "resource_enabled": bool(actual[0]), "resource_min": actual[1],
+                "coins_enabled": bool(actual[2]), "coins_min": actual[3], "verified": True}
+
+    def _dispose_ctw_enhancement_controllers(self):
+        with self._ctw_enhancement_lock:
+            controllers = list(self._ctw_enhancement_controllers.values())
+            if pm:
+                handle = self._suspend(int(pm.process_id))
+                if handle:
+                    try:
+                        for controller in controllers:
+                            row = controller.get("site", {})
+                            if row and pm.read_bytes(row["address"], row["size"]) == controller.get("patch"):
+                                pm.write_bytes(row["address"], row["original"], len(row["original"]))
+                    finally:
+                        self._resume(handle)
+            self._ctw_enhancement_controllers = {}
+            self._ctw_enhancement_sites = None
+
     _locked = set()
     _locked_items = {}  # {name_en: {slot_addr, qty}}
     _lock_restore_active = False
@@ -20137,8 +22277,18 @@ class Api:
             _diagnostic("item translation file load:", exc)
         try:
             cfg = self._read_config()
-            self._categories = cfg.get("categories", [])
-            self._category_overrides = cfg.get("category_overrides", {})
+            raw_categories = cfg.get("categories", [])
+            self._categories = []
+            for category in raw_categories if isinstance(raw_categories, (list, tuple)) else []:
+                category = str(category or "").strip()[:48]
+                if category and category not in self._categories:
+                    self._categories.append(category)
+            raw_overrides = cfg.get("category_overrides", {})
+            self._category_overrides = {
+                str(item_id).strip().lower(): str(category).strip()[:48]
+                for item_id, category in raw_overrides.items()
+                if str(item_id).strip() and str(category).strip()
+            } if isinstance(raw_overrides, dict) else {}
             custom_translations = cfg.get("custom_translations", {})
             if isinstance(custom_translations, dict):
                 self._translations.update({str(key).lower().strip(): str(value)
@@ -20184,28 +22334,97 @@ class Api:
 
     def save_item_category(self, name_en, category):
         """保存物品自定义分类"""
+        result = self.save_item_categories([name_en], category)
+        return bool(result.get("ok")) if isinstance(result, dict) else False
+
+    def save_item_categories(self, item_ids, category):
+        """Atomically save one category override for a set of item IDs.
+
+        The batch dialog used to invoke ``save_item_category`` once per item.
+        Those calls can arrive concurrently in PyWebView, so every invocation
+        took a stale copy of ``_category_overrides`` and the last config write
+        overwrote the preceding ones.  Keep the whole read-modify-write inside
+        the config lock and expose one request for the whole selection.
+        """
         try:
-            overrides = dict(self._category_overrides)
-            if category:
-                overrides[name_en] = category
-            elif name_en in overrides:
-                del overrides[name_en]
-            if not self._update_config(lambda cfg: cfg.update({"category_overrides": dict(overrides)})):
-                return False
-            # 同步刷新内存缓存
-            self._category_overrides = overrides
-            return True
-        except: return False
+            category = str(category or "").strip()[:48]
+            item_ids = item_ids if isinstance(item_ids, (list, tuple, set)) else []
+            clean_ids = []
+            for item_id in item_ids:
+                item_id = str(item_id or "").strip().lower()
+                if item_id and item_id not in clean_ids:
+                    clean_ids.append(item_id)
+            if not clean_ids:
+                return {"ok": False, "count": 0, "error": "没有有效的物品 ID"}
+
+            saved = {}
+            def update(cfg):
+                raw_overrides = cfg.get("category_overrides", {})
+                overrides = {
+                    str(item_id).strip().lower(): str(value).strip()[:48]
+                    for item_id, value in raw_overrides.items()
+                    if str(item_id).strip() and str(value).strip()
+                } if isinstance(raw_overrides, dict) else {}
+                for item_id in clean_ids:
+                    if category:
+                        overrides[item_id] = category
+                    else:
+                        overrides.pop(item_id, None)
+                cfg["category_overrides"] = overrides
+                saved["overrides"] = dict(overrides)
+
+            if not self._update_config(update):
+                return {"ok": False, "count": 0, "error": "分类配置保存失败"}
+            self._category_overrides = saved.get("overrides", {})
+            return {"ok": True, "count": len(clean_ids), "category": category,
+                    "cleared": not bool(category)}
+        except Exception as exc:
+            _diagnostic("save_item_categories error:", exc)
+            return {"ok": False, "count": 0, "error": "分类保存异常"}
 
     def get_categories(self):
         """获取所有自定义分类"""
         self._load_item_config()
-        return self._categories
+        return list(self._categories)
+
+    def get_category_catalog(self):
+        """Return automatic categories separately from editable custom ones."""
+        self._load_item_config()
+        automatic_order = (
+            "技能书", "种子/农业", "食物/饮品", "药水/消耗", "弹药",
+            "魔法/符文", "武器", "工具", "防具/装备", "配件/饰品",
+            "家具/装饰", "建筑/设施", "资源/材料", "金属/锭", "任务/特殊", "其它",
+        )
+        counts = collections.Counter()
+        for item in item_cache:
+            item_id = str(item.get("name_en", "")).strip().lower()
+            category = self._category_overrides.get(item_id) or item.get("category") or "其它"
+            counts[str(category)] += 1
+        custom = list(self._categories)
+        custom_set = set(custom)
+        # Keep old, manually assigned categories visible even if they were no
+        # longer present in the editable list after a previous faulty rename.
+        for category in self._category_overrides.values():
+            if category not in automatic_order and category not in custom_set:
+                custom.append(category)
+                custom_set.add(category)
+        return {
+            "automatic": [{"name": category, "count": int(counts.get(category, 0))}
+                          for category in automatic_order],
+            "custom": [{"name": category, "count": int(counts.get(category, 0))}
+                       for category in custom],
+            "manual_override_count": sum(1 for category in self._category_overrides.values()
+                                         if category),
+        }
 
     def save_categories(self, cats):
         """保存分类列表"""
         try:
-            clean = list(cats) if isinstance(cats, (list, tuple)) else []
+            clean = []
+            for category in cats if isinstance(cats, (list, tuple)) else []:
+                category = str(category or "").strip()[:48]
+                if category and category not in clean:
+                    clean.append(category)
             if not self._update_config(lambda cfg: cfg.update({"categories": clean})):
                 return False
             self._categories = clean
@@ -20224,21 +22443,31 @@ class Api:
 
     def delete_category(self, name):
         """删除分类"""
-        if name in self._categories:
-            self._categories.remove(name)
-            for item in item_cache:
-                if item.get("category", "") == name:
-                    item["category"] = "\u65e0"
-            return self.save_categories(self._categories)
-        return False
+        name = str(name or "").strip()
+        if name not in self._categories:
+            return False
+        categories = [category for category in self._categories if category != name]
+        overrides = {item_id: category for item_id, category in self._category_overrides.items()
+                     if category != name}
+        if not self._update_config(lambda cfg: cfg.update({
+                "categories": categories, "category_overrides": overrides})):
+            return False
+        self._categories, self._category_overrides = categories, overrides
+        return True
 
     def rename_category(self, old_name, new_name):
         """重命名分类"""
-        if old_name in self._categories and new_name and new_name not in self._categories:
-            idx = self._categories.index(old_name)
-            self._categories[idx] = new_name
-            return self.save_categories(self._categories)
-        return False
+        old_name, new_name = str(old_name or "").strip(), str(new_name or "").strip()[:48]
+        if old_name not in self._categories or not new_name or new_name in self._categories:
+            return False
+        categories = [new_name if category == old_name else category for category in self._categories]
+        overrides = {item_id: (new_name if category == old_name else category)
+                     for item_id, category in self._category_overrides.items()}
+        if not self._update_config(lambda cfg: cfg.update({
+                "categories": categories, "category_overrides": overrides})):
+            return False
+        self._categories, self._category_overrides = categories, overrides
+        return True
 
 
     def get_shop_entry(self, name_en):
@@ -20735,17 +22964,56 @@ class Api:
 
     def scan_recipes(self):
         """Scan recipes and report failure separately from an empty save."""
+        scan_started = time.time()
+        self._scan_mark("recipes", self.STATUS_SCANNING,
+                        cached_count=len(self._recipe_cache), started_at=scan_started)
         self._recipe_scanned = False
         if not connected or pm is None:
             self._recipe_cache = {}
             self._recipe_scan_error = "尚未连接游戏"
+            self._scan_mark("recipes", self.STATUS_DISCONNECTED,
+                            error=self._recipe_scan_error, cached_count=0,
+                            started_at=scan_started, finished=True)
             return {"ok": False, "state": self.STATUS_DISCONNECTED,
                     "error": self._recipe_scan_error, "count": None}
         if not self._scan_recipes():
+            self._scan_mark("recipes", self.STATUS_STALE,
+                            error=getattr(self, "_recipe_scan_error", "配方扫描失败"),
+                            cached_count=len(self._recipe_cache), started_at=scan_started,
+                            finished=True)
             return {"ok": False, "state": self.STATUS_STALE,
                     "error": getattr(self, "_recipe_scan_error", "配方扫描失败"), "count": None}
+        self._scan_mark("recipes", self.STATUS_READY, count=len(self._recipe_cache),
+                        cached_count=len(self._recipe_cache), started_at=scan_started,
+                        finished=True)
         return {"ok": True, "state": self.STATUS_VERIFIED,
                 "count": len(self._recipe_cache)}
+
+    def _resolve_live_recipe_targets(self, identifier):
+        """Resolve a recipe ID or its produced item ID against live objects."""
+        key = str(identifier or "").strip().lower()
+        if not key:
+            return [], None, "物品或配方 ID 为空"
+        vector, error = self._live_recipe_vector()
+        if not vector:
+            return [], None, error
+        resources, error = self._recipe_resource_catalog()
+        if not resources:
+            return [], vector, error
+        targets = []
+        try:
+            for index in range(int(vector["count"])):
+                address = int(vector["begin"]) + index * RECIPE_SLOT_SIZE
+                recipe_name = str(read_recipe_name(pm, address) or "").strip()
+                output_index = int(pm.read_int(address + RECIPE_OFF_PRODUCE_RES_ID) or 0)
+                output = resources["by_index"].get(output_index) or {}
+                output_name = str(output.get("id") or "").strip()
+                if recipe_name.lower() == key or output_name.lower() == key:
+                    targets.append({"address": address, "recipe": recipe_name,
+                                    "output": output_name, "index": index})
+        except Exception as exc:
+            return [], vector, "配方与产物关联读取失败：%s" % exc
+        return targets, vector, ""
 
     def get_recipe_state(self, name_en):
         """Read recipe state with an explicit failure state for the UI."""
@@ -20756,28 +23024,147 @@ class Api:
             if not self._scan_recipes():
                 return {"ok": False, "state": self.STATUS_STALE,
                         "error": getattr(self, "_recipe_scan_error", "配方扫描失败"), "addr": 0}
-            key = name_en.lower().strip()
-            if key in self._recipe_cache:
-                addr = self._recipe_cache[key]
-                state = get_recipe_unlock_state(pm, addr)
-                return {"ok": True, "state": "\u5df2\u89e3\u9501" if state else "\u672a\u89e3\u9501", "addr": addr}
+            targets, _vector, error = self._resolve_live_recipe_targets(name_en)
+            if error:
+                return {"ok": False, "state": self.STATUS_RELOCATION_FAILED,
+                        "error": error, "addr": 0}
+            if targets:
+                unlocked = sum(1 for row in targets
+                               if get_recipe_unlock_state(pm, row["address"]))
+                total = len(targets)
+                if unlocked == total:
+                    state = "已解锁"
+                elif unlocked:
+                    state = "部分解锁"
+                else:
+                    state = "未解锁"
+                return {"ok": True, "state": state,
+                        "addr": int(targets[0]["address"]),
+                        "recipe_count": total, "unlocked_count": unlocked,
+                        "unlockable": unlocked < total,
+                        "recipes": [row["recipe"] for row in targets]}
             return {"ok": True, "state": "\u5f53\u524d\u5b58\u6863\u6ca1\u6709\u6570\u636e", "addr": 0}
         except Exception as e:
             return {"ok": False, "state": self.STATUS_RELOCATION_FAILED,
                     "error": "配方状态读取失败：%s" % str(e)[:80], "addr": 0}
 
     def unlock_recipe(self, name_en):
-        """解锁指定配方"""
+        """Unlock every live recipe that produces ``name_en`` natively.
+
+        The old implementation called a deliberately disabled raw-byte helper
+        and then reported success without checking its return value.  Resolve
+        both exact recipe keys and output-resource IDs, dispatch
+        ``Recipe::Enable(true)`` on the game's update thread, and accept the
+        operation only after the authoritative Enabled byte reads back true.
+        """
+        if not connected or not pm:
+            return {"ok": False, "error": "请先连接游戏并进入已加载的存档"}
+        if self._detect_v2():
+            return {"ok": False, "error": "配方原生解锁目前仅验证了 Steam 原版"}
+        key = str(name_en or "").strip().lower()
+        if not key:
+            return {"ok": False, "error": "物品或配方 ID 为空"}
+
+        targets, vector, error = self._resolve_live_recipe_targets(key)
+        if error:
+            return {"ok": False, "error": error}
+        if not targets:
+            return {"ok": False, "error": "当前地图中找不到该物品对应的配方"}
+
+        result = self._unlock_live_recipe_targets(targets, vector)
+        result.setdefault("item_id", key)
+        result.setdefault("recipes", [row["recipe"] for row in targets])
+        if result.get("ok"):
+            updated = int(result.get("recipes_updated", 0) or 0)
+            result["message"] = (
+                "已通过游戏原生流程解锁 %d 个关联配方" % updated
+                if updated else "关联配方已经全部解锁"
+            )
+        return result
+
+    def _unlock_live_recipe_targets(self, targets, vector):
+        """Dispatch verified Recipe::Enable(true) calls for live Recipe rows."""
+        targets = list(targets or [])
+        if not targets or not vector:
+            return {"ok": False, "error": "没有可解锁的实时配方对象",
+                    "recipes_updated": 0}
+
+        layout = self._apply_v1_native_layout()
+        if not layout.get("recognized"):
+            return {"ok": False, "error": "当前 CraftWorld.exe 未匹配已验证的原生配方布局",
+                    "recipes_updated": 0}
         try:
-            self._scan_recipes()
-            key = name_en.lower().strip()
-            if key in self._recipe_cache:
-                addr = self._recipe_cache[key]
-                set_recipe_unlock_state(pm, addr, True)
-                return True
-            return False
-        except Exception:
-            return False
+            module_base = int(vector["base"])
+            native_address = module_base + int(self.RECIPE_ENABLE_RVA)
+            if pm.read_bytes(native_address, len(self.RECIPE_ENABLE_PREFIX)) != self.RECIPE_ENABLE_PREFIX:
+                return {"ok": False, "error": "Recipe::Enable 与当前游戏版本不匹配，已拒绝调用",
+                        "recipes_updated": 0}
+        except Exception as exc:
+            return {"ok": False, "error": "无法验证原生配方解锁入口：%s" % exc,
+                    "recipes_updated": 0}
+
+        already = [row for row in targets if get_recipe_unlock_state(pm, row["address"])]
+        pending_targets = [row for row in targets if row not in already]
+        if not pending_targets:
+            return {"ok": True, "changed": False, "recipes_updated": 0,
+                    "recipes_already_unlocked": len(already),
+                    "recipes_total": len(targets), "completed": []}
+
+        completed = []
+        with self._wave_portal_lock:
+            controller, error = self._ensure_wave_portal_controller()
+            if not controller:
+                return {"ok": False, "error": error}
+            data = int(controller["data"])
+            request = data + self.RECIPE_UNLOCK_QUEUE_REQUEST_OFF
+            result = data + self.RECIPE_UNLOCK_QUEUE_RESULT_OFF
+            for row in pending_targets:
+                try:
+                    address = int(row["address"])
+                    current_vector, current_error = self._live_recipe_vector()
+                    if (not current_vector or int(current_vector["begin"]) != int(vector["begin"])
+                            or int(current_vector["end"]) != int(vector["end"])):
+                        return {"ok": False, "error": current_error or "配方数组已变化，请重试",
+                                "recipes_updated": len(completed)}
+                    if (address < int(vector["begin"]) or address >= int(vector["end"])
+                            or (address - int(vector["begin"])) % RECIPE_SLOT_SIZE):
+                        return {"ok": False, "error": "目标配方地址已失效，请重试",
+                                "recipes_updated": len(completed)}
+                    if (read_recipe_name(pm, address) or "") != row["recipe"]:
+                        return {"ok": False, "error": "目标配方身份已变化，请重试",
+                                "recipes_updated": len(completed)}
+                    if int(pm.read_int(request) or 0):
+                        return {"ok": False, "error": "上一条配方解锁请求仍在等待游戏处理",
+                                "recipes_updated": len(completed)}
+                    pm.write_int(result, -1)
+                    pm.write_int(data + self.RECIPE_UNLOCK_QUEUE_BEFORE_OFF,
+                                 1 if get_recipe_unlock_state(pm, address) else 0)
+                    pm.write_int(data + self.RECIPE_UNLOCK_QUEUE_ADDRESS_OFF, address)
+                    pm.write_int(request, 1)
+                except Exception as exc:
+                    return {"ok": False, "error": "无法提交配方解锁请求：%s" % exc,
+                            "recipes_updated": len(completed)}
+
+                deadline = time.monotonic() + 2.0
+                native_result = -1
+                while time.monotonic() < deadline:
+                    try:
+                        native_result = int(pm.read_int(result))
+                        if native_result != -1:
+                            break
+                    except Exception:
+                        break
+                    time.sleep(0.03)
+                if native_result != 1 or not get_recipe_unlock_state(pm, address):
+                    return {"ok": False,
+                            "error": "游戏更新线程没有确认配方解锁，请重新进入存档后再试",
+                            "recipes_updated": len(completed)}
+                completed.append(row["recipe"])
+
+        return {"ok": True, "changed": bool(completed),
+                "recipes_updated": len(completed),
+                "recipes_already_unlocked": len(already),
+                "recipes_total": len(targets), "completed": completed}
 
     def _live_recipe_vector(self):
         """Return the current map's authoritative ``std::vector<Recipe>``.
@@ -20839,7 +23226,10 @@ class Api:
                 if not name_en:
                     name_en = _read_item_name(pm, address, OFF_NAME_EN, 16, 48) or ""
                 name_en = name_en.strip()
-                if not name_en:
+                raw_resource_id = pm.read_int(address + OFF_RESOURCE_ID)
+                resource_id = int(raw_resource_id if raw_resource_id is not None else -1)
+                if (not name_en or resource_id != index
+                        or not _is_known_runtime_item_id(name_en)):
                     continue
                 # Item cache labels come from a legacy in-memory text field and
                 # may be UTF-8 replacement garbage.  Prefer our translation
@@ -21908,34 +24298,96 @@ class Api:
             if not node_id or state not in TECH_STATE_LABELS:
                 return {"ok": False, "error": "节点或状态无效"}
             is_v2 = self._detect_v2()
-            target = next((node for node in _read_live_tech_nodes(pm, is_v2) if node["id"] == node_id), None)
+            live_nodes = _read_live_tech_nodes(pm, is_v2)
+            target = next((node for node in live_nodes if node["id"] == node_id), None)
             if not target:
                 return {"ok": False, "error": "当前地图中找不到该节点"}
 
-            address = target["address"]
-            old_state = target["state"]
+            recipe_names = []
+            recipe_targets = []
+            recipe_vector = None
+            missing_recipes = []
+            if state >= 1:
+                active_map = _load_active_tech_recipes({node["id"] for node in live_nodes})
+                recipe_names = list(dict.fromkeys(
+                    str(name or "").strip() for name in active_map.get(node_id, [])
+                    if str(name or "").strip()
+                ))
+                if recipe_names:
+                    if is_v2:
+                        return {"ok": False, "error": "科技关联配方的原生解锁目前仅验证了 Steam 原版"}
+                    recipe_vector, vector_error = self._live_recipe_vector()
+                    if not recipe_vector:
+                        return {"ok": False, "error": vector_error}
+                    wanted = {name.lower(): name for name in recipe_names}
+                    found = set()
+                    for index in range(int(recipe_vector["count"])):
+                        recipe_address = int(recipe_vector["begin"]) + index * RECIPE_SLOT_SIZE
+                        recipe_name = str(read_recipe_name(pm, recipe_address) or "").strip()
+                        key = recipe_name.lower()
+                        if key not in wanted:
+                            continue
+                        found.add(key)
+                        recipe_targets.append({"address": recipe_address,
+                                               "recipe": recipe_name,
+                                               "output": "", "index": index})
+                    missing_recipes = [name for name in recipe_names
+                                       if name.lower() not in found]
+
+            address = int(target["address"])
+            old_state = int(target["state"])
+            expected_progress = 1.0 if state == 2 else 0.0
             pm.write_int(address + TECH_NODE_PREVIOUS_STATE_OFF, old_state)
-            pm.write_float(address + TECH_NODE_PROGRESS_OFF, 1.0 if state == 2 else 0.0)
+            pm.write_float(address + TECH_NODE_PROGRESS_OFF, expected_progress)
             pm.write_int(address + TECH_NODE_STATE_OFF, state)
+            observed_state = int(pm.read_int(address + TECH_NODE_STATE_OFF))
+            observed_progress = float(pm.read_float(address + TECH_NODE_PROGRESS_OFF))
+            if observed_state != state or abs(observed_progress - expected_progress) > 0.001:
+                return {"ok": False, "state_changed": False,
+                        "error": "科技节点状态写入后回读不一致，已停止配方解锁"}
 
             # Both "可研究" and "直接完成" unlock the node's recipes so the
             # items appear in the crafting list; the modifier intentionally
             # skips the research wait.  Locking never reverses shared unlocks.
-            recipes_updated = 0
-            if state >= 1:
-                active_map = _load_active_tech_recipes({node["id"] for node in _read_live_tech_nodes(pm, is_v2)})
-                self._scan_recipes()
-                for recipe_name in active_map.get(node_id, []):
-                    recipe_addr = self._recipe_cache.get(recipe_name.lower())
-                    if recipe_addr and set_recipe_unlock_state(pm, recipe_addr, True):
-                        recipes_updated += 1
-            return {
+            result = {
                 "ok": True,
                 "id": node_id,
                 "state": state,
                 "state_text": TECH_STATE_LABELS[state],
-                "recipes_updated": recipes_updated,
+                "state_changed": old_state != state,
+                "recipes_requested": len(recipe_names),
+                "recipes_updated": 0,
+                "recipes_already_unlocked": 0,
+                "recipes_missing": missing_recipes,
             }
+            if state < 1 or not recipe_names:
+                result["message"] = "科技节点状态已更新"
+                return result
+            if not recipe_targets:
+                result.update({"ok": False,
+                               "error": "科技节点状态已更新，但当前地图中找不到关联配方",
+                               "message": "节点已更新，关联配方未找到"})
+                return result
+
+            unlock_result = self._unlock_live_recipe_targets(recipe_targets, recipe_vector)
+            result["recipes_updated"] = int(unlock_result.get("recipes_updated", 0) or 0)
+            result["recipes_already_unlocked"] = int(
+                unlock_result.get("recipes_already_unlocked", 0) or 0
+            )
+            if not unlock_result.get("ok"):
+                result.update({"ok": False,
+                               "error": "科技节点状态已更新，但配方解锁未全部完成：%s"
+                                        % (unlock_result.get("error") or "未知错误"),
+                               "message": "节点已更新，配方仅部分处理"})
+                return result
+            if missing_recipes:
+                result.update({"ok": False,
+                               "error": "科技节点状态已更新，但有 %d 个关联配方未在当前地图找到"
+                                        % len(missing_recipes),
+                               "message": "节点与部分配方已更新"})
+                return result
+            result["message"] = "科技节点已更新，并同步处理 %d 个关联配方" % len(recipe_names)
+            return result
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -21953,6 +24405,9 @@ class Api:
             scan_token = self._magic_scan_token
             self._magic_scan_running = True
             self._magic_scan_error = ""
+            scan_started = time.time()
+            self._scan_mark("magic", self.STATUS_SCANNING,
+                            cached_count=len(self._magic_cache), started_at=scan_started)
 
         def worker():
             try:
@@ -21969,6 +24424,12 @@ class Api:
                             self._magic_scan_ms = elapsed
                             self._magic_process_id = process_id
                             self._magic_scan_completed = True
+                            self._scan_mark(
+                                "magic",
+                                self.STATUS_READY if cache else self.STATUS_STALE,
+                                count=len(cache) if cache else None,
+                                error=("当前版本未定位到可用的魔法参数结构" if not cache else ""),
+                                cached_count=len(cache), started_at=scan_started, finished=True)
             except Exception as e:
                 if self._runtime_session_current(generation, pm_obj):
                     with self._runtime_session_lock:
@@ -21976,6 +24437,10 @@ class Api:
                             self._magic_scan_error = str(e)
                             self._magic_process_id = process_id
                             self._magic_scan_completed = True
+                            self._scan_mark("magic", self.STATUS_STALE,
+                                            error="魔法扫描失败：%s" % e,
+                                            cached_count=len(self._magic_cache),
+                                            started_at=scan_started, finished=True)
             finally:
                 with self._runtime_session_lock:
                     if scan_token == self._magic_scan_token:
@@ -22006,6 +24471,9 @@ class Api:
 
     def get_magic_items(self, force=False):
         """Return cached magic parameters; scan only once per connected process."""
+        if not connected or not pm:
+            self._scan_mark("magic", self.STATUS_DISCONNECTED, error="尚未连接游戏",
+                            cached_count=len(self._magic_cache), finished=True)
         ok, error = self._ensure_magic_cache(bool(force))
         if not ok:
             if not connected or pm is None:
@@ -22014,6 +24482,8 @@ class Api:
                 state = self.STATUS_UNVERIFIED
             else:
                 state = self.STATUS_STALE
+            self._scan_mark("magic", self.STATUS_SCANNING if self._magic_scan_running else state,
+                            error=error or "", cached_count=len(self._magic_cache))
             return {"ok": False, "state": state, "scanning": self._magic_scan_running,
                     "error": error or "魔法参数定位失败", "items": None}
         items = []
@@ -22050,9 +24520,14 @@ class Api:
                 return self.get_magic_items(force=True)
             items.append({"id": definition["id"], "title": definition["title"], "fields": fields})
         if not items:
+            self._scan_mark("magic", self.STATUS_STALE,
+                            error="当前版本未定位到受支持的魔法参数",
+                            cached_count=0, finished=True)
             return {"ok": False, "state": self.STATUS_UNSUPPORTED,
                     "items": None, "scan_ms": self._magic_scan_ms, "cached": True,
                     "error": "当前版本未定位到受支持的魔法参数；未将该结果显示为空白功能"}
+        self._scan_mark("magic", self.STATUS_READY, count=len(items),
+                        cached_count=len(items), finished=True)
         return {"ok": True, "state": self.STATUS_VERIFIED,
                 "items": items, "scan_ms": self._magic_scan_ms, "cached": True}
 
@@ -22612,7 +25087,8 @@ class Api:
                 if it.get("name_en") == name_en:
                     self._locked_items[name_en] = {
                         "slot_addr": it.get("slot_addr"),
-                        "qty": it.get("qty", 0)
+                        "qty": it.get("qty", 0),
+                        "slot_key": it.get("slot_key")
                     }
                     break
             self._ensure_item_lock_restore_worker()
@@ -22641,7 +25117,9 @@ class Api:
                         slot_addr = info.get("slot_addr")
                         target_qty = info.get("qty", 0)
                         if (not slot_addr or
-                                not self._validate_item_slot(slot_addr, name_en, is_v2)):
+                                not self._validate_item_slot(
+                                    slot_addr, name_en, is_v2,
+                                    info.get("slot_key"))):
                             continue
                         modify_item_quantity(pm_obj, slot_addr, target_qty, is_v2)
                 finally:
@@ -22682,7 +25160,10 @@ class Api:
             if col == "lock":
                 for it in item_cache:
                     if it.get("name_en") == name_en:
-                        self._locked_items[name_en] = {"slot_addr": it.get("slot_addr"), "qty": it.get("qty", 0)}
+                        self._locked_items[name_en] = {
+                            "slot_addr": it.get("slot_addr"),
+                            "qty": it.get("qty", 0),
+                            "slot_key": it.get("slot_key")}
                         break
                 self._ensure_item_lock_restore_worker()
         else:
@@ -23912,7 +26393,7 @@ _WRITE_SAFETY_POLICY = {
     'modify_item_qty': {
         'state': WRITE_SAFETY_VERIFIED,
         'feature': '单个已有物品数量',
-        'reason': '已采用 Doctor、容器有效性校验、暂停、快照、写后读回和失败回滚。',
+        'reason': '已采用 Doctor、容器有效性校验、暂停、数量双副本一致性校验、快照、写后读回和失败回滚。',
     },
     'apply_dwarf_training_preset': {
         'state': WRITE_SAFETY_VERIFIED,
@@ -23934,10 +26415,35 @@ _WRITE_SAFETY_POLICY = {
         'feature': '单矮人坐标、血量与饱食度',
         'reason': '仅写入当前仍在列表中的单个矮人；暂停事务包含写前快照、立即读回、失败回滚以及可撤销记录。',
     },
+    'set_dwarf_backpack_capacity': {
+        'state': WRITE_SAFETY_VERIFIED,
+        'feature': '单矮人基础背包上限',
+        'reason': '仅写入已验证 Worker 的基础容量字段；要求不小于当前背包数量，暂停事务立即读回。',
+    },
+    'set_all_dwarf_backpack_capacity': {
+        'state': WRITE_SAFETY_VERIFIED,
+        'feature': '全体矮人基础背包上限',
+        'reason': '逐个重新校验当前 Worker 对象后批量写入；任一对象失败则整批回滚。',
+    },
     'undo_operation': {
         'state': WRITE_SAFETY_VERIFIED,
         'feature': '已验证操作撤销',
         'reason': '仅撤销带有完整快照和读回记录的已验证操作。',
+    },
+    'undo_latest_operation': {
+        'state': WRITE_SAFETY_VERIFIED,
+        'feature': '最近操作撤销',
+        'reason': '仅撤销最近一项带有完整快照和读回记录的已验证操作。',
+    },
+    'redo_operation': {
+        'state': WRITE_SAFETY_VERIFIED,
+        'feature': '已撤销操作恢复',
+        'reason': '仅在当前值仍等于撤销后的快照时恢复，避免覆盖游戏后续变化。',
+    },
+    'redo_latest_operation': {
+        'state': WRITE_SAFETY_VERIFIED,
+        'feature': '最近撤销恢复',
+        'reason': '仅恢复最近一项已成功撤销、且当前值仍匹配快照的操作。',
     },
 }
 
@@ -23970,10 +26476,14 @@ _EXPERIMENTAL_WRITE_FEATURES = {
     'save_dwarf_personal_skills': '旧版个人技能写入',
     'apply_dwarf_equipment_preset': '全体装备预设',
     'apply_item_quick_settings': '常用物品批量写入',
+    'apply_item_quick_selection': '常用物品待修改项写入',
+    'set_creature_health_batch': '批量生物生命归零',
     'pet_house': '宠物按屋生成', 'pet_infinite': '宠物无限生成',
     'pet_spawn': '宠物生成', 'remove_pet': '单只宠物原生死亡移除',
+    'set_pet_health': '单只宠物生命值写入', 'heal_all_pets': '全体宠物恢复',
     'set_pet_limit_override': '宠物上限本局覆盖', 'clear_pet_limit_override': '恢复自动宠物上限',
     'toggle_other_feature': '其它功能开关',
+    'set_magic_portal_duration_multiplier': '魔法传送门持续时间倍率',
     'set_dwarf_name': '修改器显示名', 'modify_shop_entry': '商店条目运行时编辑',
     'spawn_native_dwarf': '原生矮人生成',
     'spawn_special_entity': '特殊实体原生生成',
@@ -23986,7 +26496,8 @@ _EXPERIMENTAL_WRITE_FEATURES = {
     'delete_structure_complete': '结构完整删除（贴图、方块与材质）',
     'native_shop_purchase_one': '哥布林商店单包原生购买',
     'unlock_recipe': '配方直接解锁', 'set_tech_node_state': '科技树节点状态写入',
-    'set_magic_value': '魔法参数运行时编辑',
+    'set_magic_value': '魔法参数运行时编辑', 'set_magic_portal_duration_multiplier': '魔法传送门持续时间倍率',
+    'set_ctw_enhancement': 'CTW 辅助倍率与规则', 'set_ctw_resource_floor': '资源与金币保底',
     'cast_magic_collect': '原生收集魔法调用',
     'cast_magic_collect_full_map': '无耗蓝全图收集', 'save_recipe_grid': '运行时配方编辑',
     'sync_recipe_grid_to_local': '本地配方同步写入', 'toggle_lock': '通用锁定',
@@ -24054,9 +26565,9 @@ _GAME_WRITE_ENDPOINTS = (
     "set_map_write_enabled",
     "set_portal_timer", "add_portal_time", "toggle_portal_lock", "close_portal", "spawn_monster_portal", "end_current_monster_portal_event", "force_pandora_event", "restore_pandora_events", "set_pandora_spawn_timer", "set_timer_lock",
     "write_gold", "gold_apply_operation", "set_gold_economy_rule", "mana_apply_operation", "mana_apply_max_operation", "set_mana_reserve_rule", "xp_apply_progress", "write_mana", "write_mana_max", "write_xp", "write_timer", "set_game_time", "set_game_speed",
-    "save_skills", "native_skill_upgrade", "apply_skill_targets", "heal_all", "full_sat", "save_dwarf", "save_dwarf_fields", "save_dwarf_personal_skills", "save_dwarf_personal_skill_slots", "save_dwarf_equipment", "apply_dwarf_equipment_preset", "apply_dwarf_training_preset", "modify_item_qty", "undo_operation",
-    "apply_item_quick_settings",
-    "pet_house", "pet_infinite", "pet_spawn", "spawn_direct_pet", "spawn_direct_pets", "remove_pet", "set_pet_limit_override", "clear_pet_limit_override", "toggle_other_feature",
+    "save_skills", "native_skill_upgrade", "apply_skill_targets", "heal_all", "full_sat", "save_dwarf", "save_dwarf_fields", "set_dwarf_backpack_capacity", "set_all_dwarf_backpack_capacity", "save_dwarf_personal_skills", "save_dwarf_personal_skill_slots", "save_dwarf_equipment", "apply_dwarf_equipment_preset", "apply_dwarf_training_preset", "modify_item_qty", "undo_operation", "undo_latest_operation", "redo_operation", "redo_latest_operation",
+    "apply_item_quick_settings", "apply_item_quick_selection",
+    "pet_house", "pet_infinite", "pet_spawn", "spawn_direct_pet", "spawn_direct_pets", "remove_pet", "set_pet_health", "heal_all_pets", "set_pet_limit_override", "clear_pet_limit_override", "set_creature_health_batch", "toggle_other_feature", "set_magic_portal_duration_multiplier", "set_ctw_enhancement", "set_ctw_resource_floor",
     "set_dwarf_name", "spawn_native_dwarf", "spawn_special_entity", "spawn_special_entity_batch", "spawn_special_entities", "delete_special_entities_in_cells", "set_dwarf_population_cap", "activate_structure_portal", "delete_structure_cell_native", "delete_structure_native", "delete_sand_temple_entity_native", "delete_structure_complete", "place_structure", "modify_shop_entry", "native_shop_purchase_one", "unlock_recipe", "set_tech_node_state", "set_magic_value", "cast_magic_collect", "cast_magic_collect_full_map", "save_recipe_grid", "sync_recipe_grid_to_local",
     "toggle_lock", "toggle_gold_lock", "toggle_mana_lock", "toggle_xp_lock", "set_mana_max_lock", "xp_to_next",
     "confirm_offline_save_edit", "restore_save_snapshot",
@@ -24071,7 +26582,7 @@ if __name__ == "__main__":
     api = Api()
     # A frameless window needs an explicit drag region.  easy_drag is kept off
     # so existing map, list and button interactions never turn into a drag.
-    window=webview.create_window("打造世界修改器 v1.1",html,width=1880,height=1060,min_size=(1280,760),frameless=True,easy_drag=False,js_api=api)
+    window=webview.create_window("打造世界修改器 v1.2",html,width=1880,height=1060,min_size=(1280,760),frameless=True,easy_drag=False,js_api=api)
     api._modifier_window = window
     api._window_is_maximized = False
     api._window_close_requested = False
