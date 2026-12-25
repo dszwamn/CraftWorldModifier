@@ -1,4 +1,5 @@
 # 打造世界修改器 · CraftWorld Modifier
+维护公告：新版将于本周末或者下周一发布，当前版本修改器已无法适应新版本，望周知！！！
 
 面向 Windows 与 Steam 版 **Craft The World / 打造世界** 的本地桌面修改器。
 
