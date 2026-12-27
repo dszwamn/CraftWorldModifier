@@ -1,0 +1,52 @@
+[package]
+name = "ctw-app"
+version = "2.0.0"
+edition = "2021"
+description = "打造世界工具箱"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# Embed the UI using Tauri’s production origin even when Cargo runs without the Tauri CLI.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+# Extra local regression samples are not part of the source distribution.
+historical-fixtures = []
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-runtime = "2"
+serde = { version = "1", features = ["derive"] }
+# Keep decimal values exact across WebView serialization and plan re-import.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+ctw-structure = { path = "../../port/crates/ctw-structure" }
+ctw-memory = { path = "../../port/crates/ctw-memory" }
+ctw-game = { path = "../../port/crates/ctw-game" }
+roxmltree = "0.20"
+quick-xml = "0.42"
+regex = "1"
+memchr = "2"
+sha2 = "0.10"
+ring = "0.17.14"
+semver = "1"
+tempfile = "3"
+png = "0.18"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_Ole", "Win32_UI_WindowsAndMessaging"] }
+
+# 独立 workspace：不要把 Tauri 的几百个依赖混进 port/ 的差分测试工程
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

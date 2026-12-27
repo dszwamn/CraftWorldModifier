@@ -1,0 +1,43 @@
+/* Scoped to the red portal director. The map editor keeps its own viewport. */
+@media (min-width: 1250px) {
+  .director-layout .director-runtime:has(#director-stats:not([hidden])):has(#director-end:not([hidden])) {
+    grid-template-columns: 1.32fr 1.12fr 1fr;
+  }
+  .director-layout #director-time-controls .btn { padding-inline: 7px; }
+}
+.director-map-panel .panel-head { gap: 8px; flex-wrap: wrap; }
+#director-surface { flex: 1; min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
+#director-map-tools { display: flex; align-items: center; gap: 4px; }
+#director-map-tools .btn { min-width: 28px; height: 27px; padding: 0 8px; }
+#director-zoom { min-width: 5ch; text-align: center; font: 12px Consolas, monospace; color: var(--gold); }
+.director-layout .director-scene #director-canvas {
+  cursor: crosshair; touch-action: none; user-select: none;
+  max-width: none; max-height: none; image-rendering: auto;
+}
+.director-layout .director-scene #director-canvas[data-dragging] { cursor: grabbing; }
+#director-map-status {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 2px 12px; margin-top: 6px; font-size: 11px; line-height: 1.5;
+}
+#director-map-status [data-fallback] { color: var(--gold); }
+#director-terrain, #director-hover { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#director-hover { color: var(--text); font-variant-numeric: tabular-nums; min-width: 15ch; }
+#director-points .director-point { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+#director-points .point-chip[aria-pressed="true"] {
+  background: var(--gold-bg); color: var(--gold); border-color: var(--gold);
+}
+#director-points [data-director-remove] {
+  cursor: pointer; color: var(--sub); font-size: 16px; line-height: 1;
+  background: transparent; border: 0; padding: 5px 6px; border-radius: 4px;
+}
+#director-points [data-director-remove]:hover { background: var(--gold-bg); color: var(--red); }
+.director-time-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.director-time-pair input { width: 100%; font: 18px Consolas, monospace; }
+.director-time-pair input[aria-invalid="true"] { border-color: var(--red); }
+#director-time-feedback, .director-confirm-list { margin: 10px 0 14px; }
+#director-time-feedback[data-invalid] { color: var(--red); }
+.director-confirm-list { max-height: 35vh; overflow: auto; line-height: 1.8; overflow-wrap: anywhere; }
+@media (max-height: 800px) {
+  .director-map-panel #director-map-status { margin-top: 4px; }
+  .director-layout .director-map-panel #director-points { margin-top: 4px; }
+}

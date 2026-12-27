@@ -1,0 +1,2410 @@
+{
+  "meta": {
+    "source": ".",
+    "source_sha256": "c378d590a4e4084e3f393de18d6350b3cb9a8fbce47500a8ec1e99b45be9f945",
+    "parsed_public_method_definitions": 262,
+    "removed_after_definition": [
+      "get_magic_profile_preview",
+      "apply_magic_profile"
+    ],
+    "frontend_literal_called_methods": 194,
+    "feature_groups": 71,
+    "observed": "启动文件指向旧版 UI；浏览器使用本地替身桥接验证隐藏资源打开路径，未连接游戏或调用真实后端。"
+  },
+  "features": [
+    {
+      "group": "基础功能",
+      "title": "金币设置、增减与比例",
+      "methods": [
+        "read_gold",
+        "write_gold",
+        "gold_apply_operation"
+      ],
+      "page": "basics",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F001",
+      "evidence": [
+        {
+          "method": "read_gold",
+          "file": "craft_web_v1.0.py",
+          "line": 10053,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "write_gold",
+          "file": "craft_web_v1.0.py",
+          "line": 10077,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "gold_apply_operation",
+          "file": "craft_web_v1.0.py",
+          "line": 10219,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "基础功能",
+      "title": "金币低频保底与固定规则",
+      "methods": [
+        "get_gold_economy_state",
+        "set_gold_economy_rule"
+      ],
+      "page": "basics",
+      "view": "rules",
+      "status": "条件可用",
+      "note": "有后端实现；旧版弹窗受 display:none!important 强制隐藏。",
+      "id": "F002",
+      "evidence": [
+        {
+          "method": "get_gold_economy_state",
+          "file": "craft_web_v1.0.py",
+          "line": 10308,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "set_gold_economy_rule",
+          "file": "craft_web_v1.0.py",
+          "line": 10269,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "基础功能",
+      "title": "金币预设保存、重命名与复制",
+      "methods": [
+        "save_gold_economy_preset",
+        "rename_gold_economy_preset",
+        "copy_gold_economy_preset"
+      ],
+      "page": "basics",
+      "view": "rules",
+      "status": "条件可用",
+      "note": "",
+      "id": "F003",
+      "evidence": [
+        {
+          "method": "save_gold_economy_preset",
+          "file": "craft_web_v1.0.py",
+          "line": 10323,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "rename_gold_economy_preset",
+          "file": "craft_web_v1.0.py",
+          "line": 10341,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "copy_gold_economy_preset",
+          "file": "craft_web_v1.0.py",
+          "line": 10360,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "基础功能",
+      "title": "当前法力、百分比与补满",
+      "methods": [
+        "get_mana_control_state",
+        "mana_apply_operation"
+      ],
+      "page": "basics",
+      "view": "rules",
+      "status": "条件可用",
+      "note": "",
+      "id": "F004",
+      "evidence": [
+        {
+          "method": "get_mana_control_state",
+          "file": "craft_web_v1.0.py",
+          "line": 10690,
+          "frontend_literal_calls": 3
+        },
+        {
+          "method": "mana_apply_operation",
+          "file": "craft_web_v1.0.py",
+          "line": 10553,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "基础功能",
+      "title": "法力上限、同步当前值与上限锁定",
+      "methods": [
+        "mana_apply_max_operation",
+        "get_mana_max_lock",
+        "set_mana_max_lock"
+      ],
+      "page": "basics",
+      "view": "rules",
+      "status": "条件可用",
+      "note": "",
+      "id": "F005",
+      "evidence": [
+        {
+          "method": "mana_apply_max_operation",
+          "file": "craft_web_v1.0.py",
+          "line": 10567,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_mana_max_lock",
+          "file": "craft_web_v1.0.py",
+          "line": 10749,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_mana_max_lock",
+          "file": "craft_web_v1.0.py",
+          "line": 10754,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "基础功能",
+      "title": "低于阈值时补回法力",
+      "methods": [
+        "set_mana_reserve_rule"
+      ],
+      "page": "basics",
+      "view": "rules",
+      "status": "条件可用",
+      "note": "规则只在本次连接会话有效。",
+      "id": "F006",
+      "evidence": [
+        {
+          "method": "set_mana_reserve_rule",
+          "file": "craft_web_v1.0.py",
+          "line": 10658,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "基础功能",
+      "title": "等级目标与本级经验进度",
+      "methods": [
+        "get_xp_control_state",
+        "xp_apply_progress"
+      ],
+      "page": "basics",
+      "view": "rules",
+      "status": "条件可用",
+      "note": "目标等级受 target_supported 限制；进度范围为 0–99%。",
+      "id": "F007",
+      "evidence": [
+        {
+          "method": "get_xp_control_state",
+          "file": "craft_web_v1.0.py",
+          "line": 11059,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "xp_apply_progress",
+          "file": "craft_web_v1.0.py",
+          "line": 10993,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "基础功能",
+      "title": "金币、法力、经验锁定",
+      "methods": [
+        "toggle_gold_lock",
+        "toggle_mana_lock",
+        "toggle_xp_lock"
+      ],
+      "page": "basics",
+      "view": "rules",
+      "status": "条件可用",
+      "note": "",
+      "id": "F008",
+      "evidence": [
+        {
+          "method": "toggle_gold_lock",
+          "file": "craft_web_v1.0.py",
+          "line": 25804,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "toggle_mana_lock",
+          "file": "craft_web_v1.0.py",
+          "line": 25891,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "toggle_xp_lock",
+          "file": "craft_web_v1.0.py",
+          "line": 25930,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "基础功能",
+      "title": "昼夜跳转与全局速度",
+      "methods": [
+        "get_game_time_state",
+        "set_game_time",
+        "set_game_speed"
+      ],
+      "page": "basics",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F009",
+      "evidence": [
+        {
+          "method": "get_game_time_state",
+          "file": "craft_web_v1.0.py",
+          "line": 11663,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "set_game_time",
+          "file": "craft_web_v1.0.py",
+          "line": 11686,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "set_game_speed",
+          "file": "craft_web_v1.0.py",
+          "line": 11722,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "基础功能",
+      "title": "时间、速度、红门及潘多拉倒计时锁定",
+      "methods": [
+        "get_timer_locks",
+        "set_timer_lock"
+      ],
+      "page": "basics",
+      "view": "rules",
+      "status": "条件可用",
+      "note": "",
+      "id": "F010",
+      "evidence": [
+        {
+          "method": "get_timer_locks",
+          "file": "craft_web_v1.0.py",
+          "line": 11259,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_timer_lock",
+          "file": "craft_web_v1.0.py",
+          "line": 11328,
+          "frontend_literal_calls": 6
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "分类列表、地图选区筛选与定位",
+      "methods": [
+        "get_creature_list",
+        "get_dwarves"
+      ],
+      "page": "creatures",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F011",
+      "evidence": [
+        {
+          "method": "get_creature_list",
+          "file": "craft_web_v1.0.py",
+          "line": 17136,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_dwarves",
+          "file": "craft_web_v1.0.py",
+          "line": 17120,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "单人坐标、生命与饱食度编辑",
+      "methods": [
+        "save_dwarf_fields"
+      ],
+      "page": "creatures",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F012",
+      "evidence": [
+        {
+          "method": "save_dwarf_fields",
+          "file": "craft_web_v1.0.py",
+          "line": 19623,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "本地显示名",
+      "methods": [
+        "set_dwarf_name"
+      ],
+      "page": "creatures",
+      "view": "",
+      "status": "条件可用",
+      "note": "只修改工具显示名，不写游戏原生姓名字符串。",
+      "id": "F013",
+      "evidence": [
+        {
+          "method": "set_dwarf_name",
+          "file": "craft_web_v1.0.py",
+          "line": 22762,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "原生矮人生成：性别、姓名与技能",
+      "methods": [
+        "get_dwarf_spawn_options",
+        "spawn_native_dwarf"
+      ],
+      "page": "creatures",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F014",
+      "evidence": [
+        {
+          "method": "get_dwarf_spawn_options",
+          "file": "craft_web_v1.0.py",
+          "line": 17481,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "spawn_native_dwarf",
+          "file": "craft_web_v1.0.py",
+          "line": 17582,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "矮人数量上限（本局）",
+      "methods": [
+        "get_dwarf_population_cap_state",
+        "set_dwarf_population_cap"
+      ],
+      "page": "creatures",
+      "view": "training",
+      "status": "条件可用",
+      "note": "本局目标与隔离存档人口副本闭环已通过，游戏内实际调整仍待验证",
+      "id": "F015",
+      "evidence": [
+        {
+          "method": "get_dwarf_population_cap_state",
+          "file": "craft_web_v1.0.py",
+          "line": 11959,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_dwarf_population_cap",
+          "file": "craft_web_v1.0.py",
+          "line": 11993,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "培养方向、目标选择与差异预览",
+      "methods": [
+        "get_dwarf_training_profiles",
+        "preview_dwarf_training_preset",
+        "apply_dwarf_training_preset"
+      ],
+      "page": "creatures",
+      "view": "training",
+      "status": "条件可用",
+      "note": "",
+      "id": "F016",
+      "evidence": [
+        {
+          "method": "get_dwarf_training_profiles",
+          "file": "craft_web_v1.0.py",
+          "line": 17875,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "preview_dwarf_training_preset",
+          "file": "craft_web_v1.0.py",
+          "line": 18025,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "apply_dwarf_training_preset",
+          "file": "craft_web_v1.0.py",
+          "line": 18079,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "个人技能槽与八个装备槽",
+      "methods": [
+        "save_dwarf_personal_skill_slots",
+        "get_dwarf_equipment_catalog",
+        "save_dwarf_equipment"
+      ],
+      "page": "creatures",
+      "view": "training",
+      "status": "条件可用",
+      "note": "",
+      "id": "F017",
+      "evidence": [
+        {
+          "method": "save_dwarf_personal_skill_slots",
+          "file": "craft_web_v1.0.py",
+          "line": 19531,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "get_dwarf_equipment_catalog",
+          "file": "craft_web_v1.0.py",
+          "line": 17857,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "save_dwarf_equipment",
+          "file": "craft_web_v1.0.py",
+          "line": 18421,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "单人及全体背包容量",
+      "methods": [
+        "get_dwarf_backpack",
+        "set_dwarf_backpack_capacity",
+        "set_all_dwarf_backpack_capacity"
+      ],
+      "page": "creatures",
+      "view": "training",
+      "status": "条件可用",
+      "note": "",
+      "id": "F018",
+      "evidence": [
+        {
+          "method": "get_dwarf_backpack",
+          "file": "craft_web_v1.0.py",
+          "line": 18334,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_dwarf_backpack_capacity",
+          "file": "craft_web_v1.0.py",
+          "line": 18367,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_all_dwarf_backpack_capacity",
+          "file": "craft_web_v1.0.py",
+          "line": 18387,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "全体回血与补饱食度",
+      "methods": [
+        "heal_all",
+        "full_sat"
+      ],
+      "page": "creatures",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F019",
+      "evidence": [
+        {
+          "method": "heal_all",
+          "file": "craft_web_v1.0.py",
+          "line": 19224,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "full_sat",
+          "file": "craft_web_v1.0.py",
+          "line": 19262,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "生产率、硬化、法力与可教育性",
+      "methods": [
+        "get_skills",
+        "apply_skill_targets",
+        "native_skill_upgrade"
+      ],
+      "page": "creatures",
+      "view": "training",
+      "status": "条件可用",
+      "note": "",
+      "id": "F020",
+      "evidence": [
+        {
+          "method": "get_skills",
+          "file": "craft_web_v1.0.py",
+          "line": 18803,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "apply_skill_targets",
+          "file": "craft_web_v1.0.py",
+          "line": 18860,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "native_skill_upgrade",
+          "file": "craft_web_v1.0.py",
+          "line": 18958,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "宠物列表、恢复、生命与移除",
+      "methods": [
+        "get_pet_houses",
+        "heal_all_pets",
+        "set_pet_health",
+        "remove_pet"
+      ],
+      "page": "creatures",
+      "view": "pets",
+      "status": "条件可用",
+      "note": "",
+      "id": "F021",
+      "evidence": [
+        {
+          "method": "get_pet_houses",
+          "file": "craft_web_v1.0.py",
+          "line": 21362,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "heal_all_pets",
+          "file": "craft_web_v1.0.py",
+          "line": 21203,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_pet_health",
+          "file": "craft_web_v1.0.py",
+          "line": 21057,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "remove_pet",
+          "file": "craft_web_v1.0.py",
+          "line": 21746,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "宠物直接生成、按屋生成与上限规则",
+      "methods": [
+        "spawn_direct_pet",
+        "spawn_direct_pets",
+        "pet_house",
+        "pet_infinite",
+        "get_pet_limit_state",
+        "set_pet_limit_override",
+        "clear_pet_limit_override"
+      ],
+      "page": "creatures",
+      "view": "pets",
+      "status": "条件可用",
+      "note": "",
+      "id": "F022",
+      "evidence": [
+        {
+          "method": "spawn_direct_pet",
+          "file": "craft_web_v1.0.py",
+          "line": 21600,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "spawn_direct_pets",
+          "file": "craft_web_v1.0.py",
+          "line": 21693,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "pet_house",
+          "file": "craft_web_v1.0.py",
+          "line": 21842,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "pet_infinite",
+          "file": "craft_web_v1.0.py",
+          "line": 21860,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_pet_limit_state",
+          "file": "craft_web_v1.0.py",
+          "line": 21494,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_pet_limit_override",
+          "file": "craft_web_v1.0.py",
+          "line": 21513,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "clear_pet_limit_override",
+          "file": "craft_web_v1.0.py",
+          "line": 21569,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "按类别或选中对象批量生命归零",
+      "methods": [
+        "set_creature_health_batch"
+      ],
+      "page": "creatures",
+      "view": "",
+      "status": "条件可用",
+      "note": "显示作用类别与数量，在操作区明确区分于回血。",
+      "id": "F023",
+      "evidence": [
+        {
+          "method": "set_creature_health_batch",
+          "file": "craft_web_v1.0.py",
+          "line": 21099,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "生物管理",
+      "title": "旧版全体装备预设",
+      "methods": [
+        "apply_dwarf_equipment_preset"
+      ],
+      "page": "creatures",
+      "view": "training",
+      "status": "暂时停用",
+      "note": "函数前置 return 拒绝；使用已验证的培养预设路径替代。",
+      "id": "F024",
+      "evidence": [
+        {
+          "method": "apply_dwarf_equipment_preset",
+          "file": "craft_web_v1.0.py",
+          "line": 18164,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "库存搜索、数量、锁定与物品详情",
+      "methods": [
+        "get_items",
+        "get_item_detail",
+        "modify_item_qty",
+        "toggle_lock"
+      ],
+      "page": "items",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F025",
+      "evidence": [
+        {
+          "method": "get_items",
+          "file": "craft_web_v1.0.py",
+          "line": 19836,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_item_detail",
+          "file": "craft_web_v1.0.py",
+          "line": 24422,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "modify_item_qty",
+          "file": "craft_web_v1.0.py",
+          "line": 20382,
+          "frontend_literal_calls": 3
+        },
+        {
+          "method": "toggle_lock",
+          "file": "craft_web_v1.0.py",
+          "line": 25612,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "只应用选中物品",
+      "methods": [
+        "apply_item_quick_selection"
+      ],
+      "page": "items",
+      "view": "",
+      "status": "条件可用",
+      "note": "传入选中条目的列表；不能误映射为全库写入。",
+      "id": "F026",
+      "evidence": [
+        {
+          "method": "apply_item_quick_selection",
+          "file": "craft_web_v1.0.py",
+          "line": 20541,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "全库批量设置",
+      "methods": [
+        "set_all_item_quantities"
+      ],
+      "page": "items",
+      "view": "quick",
+      "status": "条件可用",
+      "note": "作用域是全库，独立于选中项，显示整库影响范围。",
+      "id": "F027",
+      "evidence": [
+        {
+          "method": "set_all_item_quantities",
+          "file": "craft_web_v1.0.py",
+          "line": 20021,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "常用物资清单、目标数量与锁定",
+      "methods": [
+        "get_item_quick_settings",
+        "save_item_quick_setting",
+        "remove_item_quick_setting",
+        "apply_item_quick_settings"
+      ],
+      "page": "items",
+      "view": "quick",
+      "status": "条件可用",
+      "note": "旧版 .item-quick-panel 强制隐藏；新稿提供显式标签。",
+      "id": "F028",
+      "evidence": [
+        {
+          "method": "get_item_quick_settings",
+          "file": "craft_web_v1.0.py",
+          "line": 20420,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "save_item_quick_setting",
+          "file": "craft_web_v1.0.py",
+          "line": 20441,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "remove_item_quick_setting",
+          "file": "craft_web_v1.0.py",
+          "line": 20473,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "apply_item_quick_settings",
+          "file": "craft_web_v1.0.py",
+          "line": 20537,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "分类管理、批量归类与翻译导入导出",
+      "methods": [
+        "get_category_catalog",
+        "save_item_categories",
+        "add_category",
+        "rename_category",
+        "delete_category",
+        "save_translation",
+        "import_translations",
+        "export_translations"
+      ],
+      "page": "items",
+      "view": "quick",
+      "status": "条件可用",
+      "note": "",
+      "id": "F029",
+      "evidence": [
+        {
+          "method": "get_category_catalog",
+          "file": "craft_web_v1.0.py",
+          "line": 22927,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "save_item_categories",
+          "file": "craft_web_v1.0.py",
+          "line": 22877,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "add_category",
+          "file": "craft_web_v1.0.py",
+          "line": 22974,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "rename_category",
+          "file": "craft_web_v1.0.py",
+          "line": 22995,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "delete_category",
+          "file": "craft_web_v1.0.py",
+          "line": 22981,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "save_translation",
+          "file": "craft_web_v1.0.py",
+          "line": 22856,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "import_translations",
+          "file": "craft_web_v1.0.py",
+          "line": 25574,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "export_translations",
+          "file": "craft_web_v1.0.py",
+          "line": 25556,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "收藏、世界标识、废弃与备注",
+      "methods": [
+        "toggle_fav",
+        "toggle_world",
+        "toggle_scrap",
+        "set_proof",
+        "get_proof"
+      ],
+      "page": "items",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F030",
+      "evidence": [
+        {
+          "method": "toggle_fav",
+          "file": "craft_web_v1.0.py",
+          "line": 25671,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "toggle_world",
+          "file": "craft_web_v1.0.py",
+          "line": 25677,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "toggle_scrap",
+          "file": "craft_web_v1.0.py",
+          "line": 25683,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "set_proof",
+          "file": "craft_web_v1.0.py",
+          "line": 25720,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_proof",
+          "file": "craft_web_v1.0.py",
+          "line": 25729,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "隐藏资源、选择性显示与恢复",
+      "methods": [
+        "get_resource_tech_control_state",
+        "unlock_selected_resources",
+        "unlock_map_resources",
+        "restore_map_resource_visibility"
+      ],
+      "page": "items",
+      "view": "hidden",
+      "status": "条件可用",
+      "note": "",
+      "id": "F031",
+      "evidence": [
+        {
+          "method": "get_resource_tech_control_state",
+          "file": "craft_web_v1.0.py",
+          "line": 20005,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "unlock_selected_resources",
+          "file": "craft_web_v1.0.py",
+          "line": 20108,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "unlock_map_resources",
+          "file": "craft_web_v1.0.py",
+          "line": 20124,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "restore_map_resource_visibility",
+          "file": "craft_web_v1.0.py",
+          "line": 20135,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "物品与金币保底设置",
+      "methods": [
+        "get_ctw_enhancement_state",
+        "set_ctw_resource_floor"
+      ],
+      "page": "items",
+      "view": "quick",
+      "status": "条件可用",
+      "note": "属于本局运行时增强，不等同于每种物品单独锁定。",
+      "id": "F032",
+      "evidence": [
+        {
+          "method": "get_ctw_enhancement_state",
+          "file": "craft_web_v1.0.py",
+          "line": 22634,
+          "frontend_literal_calls": 3
+        },
+        {
+          "method": "set_ctw_resource_floor",
+          "file": "craft_web_v1.0.py",
+          "line": 22684,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "配方浏览、来源筛选与科技关联",
+      "methods": [
+        "get_recipe_browser_catalog",
+        "get_recipe_browser_detail"
+      ],
+      "page": "items",
+      "view": "recipes",
+      "status": "条件可用",
+      "note": "",
+      "id": "F033",
+      "evidence": [
+        {
+          "method": "get_recipe_browser_catalog",
+          "file": "craft_web_v1.0.py",
+          "line": 24395,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "get_recipe_browser_detail",
+          "file": "craft_web_v1.0.py",
+          "line": 24408,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "九宫格配方编辑、运行时保存与本地同步",
+      "methods": [
+        "get_recipe_editor_catalog",
+        "get_recipe_editor_recipe",
+        "save_recipe_grid",
+        "sync_recipe_grid_to_local",
+        "get_recipe_edit_log"
+      ],
+      "page": "items",
+      "view": "recipes",
+      "status": "条件可用",
+      "note": "运行时保存和本地文件写入明确分开。",
+      "id": "F034",
+      "evidence": [
+        {
+          "method": "get_recipe_editor_catalog",
+          "file": "craft_web_v1.0.py",
+          "line": 24585,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "get_recipe_editor_recipe",
+          "file": "craft_web_v1.0.py",
+          "line": 24683,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "save_recipe_grid",
+          "file": "craft_web_v1.0.py",
+          "line": 24716,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "sync_recipe_grid_to_local",
+          "file": "craft_web_v1.0.py",
+          "line": 24558,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_recipe_edit_log",
+          "file": "craft_web_v1.0.py",
+          "line": 23992,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "科技依赖、节点状态与全树完成",
+      "methods": [
+        "get_tech_tree",
+        "get_tech_node_detail",
+        "set_tech_node_state",
+        "unlock_all_technology"
+      ],
+      "page": "items",
+      "view": "tech",
+      "status": "条件可用",
+      "note": "",
+      "id": "F035",
+      "evidence": [
+        {
+          "method": "get_tech_tree",
+          "file": "craft_web_v1.0.py",
+          "line": 24803,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_tech_node_detail",
+          "file": "craft_web_v1.0.py",
+          "line": 24525,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_tech_node_state",
+          "file": "craft_web_v1.0.py",
+          "line": 24828,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "unlock_all_technology",
+          "file": "craft_web_v1.0.py",
+          "line": 20166,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "商店目录、缺料计算、购物清单与预算",
+      "methods": [
+        "get_procurement_catalog",
+        "get_procurement_recipe_catalog",
+        "get_procurement_recipe_deficit",
+        "get_procurement_cart_summary"
+      ],
+      "page": "items",
+      "view": "shop",
+      "status": "条件可用",
+      "note": "只读规划能力可保留；旧版采购中心被 CSS 隐藏。",
+      "id": "F036",
+      "evidence": [
+        {
+          "method": "get_procurement_catalog",
+          "file": "craft_web_v1.0.py",
+          "line": 23096,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "get_procurement_recipe_catalog",
+          "file": "craft_web_v1.0.py",
+          "line": 23121,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "get_procurement_recipe_deficit",
+          "file": "craft_web_v1.0.py",
+          "line": 23135,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "get_procurement_cart_summary",
+          "file": "craft_web_v1.0.py",
+          "line": 23175,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "运行时商店价格与包数量",
+      "methods": [
+        "get_shop_entry",
+        "modify_shop_entry"
+      ],
+      "page": "items",
+      "view": "shop",
+      "status": "条件可用",
+      "note": "",
+      "id": "F037",
+      "evidence": [
+        {
+          "method": "get_shop_entry",
+          "file": "craft_web_v1.0.py",
+          "line": 23010,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "modify_shop_entry",
+          "file": "craft_web_v1.0.py",
+          "line": 23460,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "物品与配方",
+      "title": "哥布林商店原生购买",
+      "methods": [
+        "native_shop_purchase_one"
+      ],
+      "page": "items",
+      "view": "shop",
+      "status": "暂时停用",
+      "note": "函数首部直接返回已锁定；目录和预算可用，不展示成功购买。",
+      "id": "F038",
+      "evidence": [
+        {
+          "method": "native_shop_purchase_one",
+          "file": "craft_web_v1.0.py",
+          "line": 23346,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "魔法工坊",
+      "title": "完整法术参数与原值",
+      "methods": [
+        "get_magic_items",
+        "set_magic_value"
+      ],
+      "page": "magic",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F039",
+      "evidence": [
+        {
+          "method": "get_magic_items",
+          "file": "craft_web_v1.0.py",
+          "line": 25009,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_magic_value",
+          "file": "craft_web_v1.0.py",
+          "line": 25071,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "魔法工坊",
+      "title": "传送门持续时间倍率",
+      "methods": [
+        "get_magic_portal_duration_multiplier",
+        "set_magic_portal_duration_multiplier"
+      ],
+      "page": "magic",
+      "view": "portals",
+      "status": "条件可用",
+      "note": "",
+      "id": "F040",
+      "evidence": [
+        {
+          "method": "get_magic_portal_duration_multiplier",
+          "file": "craft_web_v1.0.py",
+          "line": 22347,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "set_magic_portal_duration_multiplier",
+          "file": "craft_web_v1.0.py",
+          "line": 22363,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "魔法工坊",
+      "title": "现存魔法门的计时、延时、锁定和关闭",
+      "methods": [
+        "get_portals",
+        "set_portal_timer",
+        "add_portal_time",
+        "toggle_portal_lock",
+        "close_portal"
+      ],
+      "page": "magic",
+      "view": "portals",
+      "status": "条件可用",
+      "note": "对象魔法门与怪物红门是两类不同的生命周期。",
+      "id": "F041",
+      "evidence": [
+        {
+          "method": "get_portals",
+          "file": "craft_web_v1.0.py",
+          "line": 9776,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "set_portal_timer",
+          "file": "craft_web_v1.0.py",
+          "line": 9838,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "add_portal_time",
+          "file": "craft_web_v1.0.py",
+          "line": 9881,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "toggle_portal_lock",
+          "file": "craft_web_v1.0.py",
+          "line": 9939,
+          "frontend_literal_calls": 3
+        },
+        {
+          "method": "close_portal",
+          "file": "craft_web_v1.0.py",
+          "line": 9893,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "魔法工坊",
+      "title": "坐标原生收集与无耗蓝全图收集",
+      "methods": [
+        "cast_magic_collect",
+        "cast_magic_collect_full_map"
+      ],
+      "page": "magic",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F042",
+      "evidence": [
+        {
+          "method": "cast_magic_collect",
+          "file": "craft_web_v1.0.py",
+          "line": 25486,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "cast_magic_collect_full_map",
+          "file": "craft_web_v1.0.py",
+          "line": 25507,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "魔法工坊",
+      "title": "已废弃的旧法术方案接口",
+      "methods": [
+        "get_magic_profile_preview",
+        "apply_magic_profile"
+      ],
+      "page": "magic",
+      "view": "",
+      "status": "已移除",
+      "note": "文件底部 delattr 删除两接口；静态方法名存在不代表最终可调用。",
+      "id": "F043",
+      "evidence": [
+        {
+          "method": "get_magic_profile_preview",
+          "file": "craft_web_v1.0.py",
+          "line": 25273,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "apply_magic_profile",
+          "file": "craft_web_v1.0.py",
+          "line": 25281,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "九项既有补丁开关及定位状态",
+      "methods": [
+        "get_other_features",
+        "toggle_other_feature",
+        "relocate_other_feature_offsets"
+      ],
+      "page": "world",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F044",
+      "evidence": [
+        {
+          "method": "get_other_features",
+          "file": "craft_web_v1.0.py",
+          "line": 22046,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "toggle_other_feature",
+          "file": "craft_web_v1.0.py",
+          "line": 22148,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "relocate_other_feature_offsets",
+          "file": "craft_web_v1.0.py",
+          "line": 22090,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "搬运、移动、攀爬、饥饿、生成倍率",
+      "methods": [
+        "get_ctw_enhancement_state",
+        "set_ctw_enhancement"
+      ],
+      "page": "world",
+      "view": "rates",
+      "status": "条件可用",
+      "note": "",
+      "id": "F045",
+      "evidence": [
+        {
+          "method": "get_ctw_enhancement_state",
+          "file": "craft_web_v1.0.py",
+          "line": 22634,
+          "frontend_literal_calls": 3
+        },
+        {
+          "method": "set_ctw_enhancement",
+          "file": "craft_web_v1.0.py",
+          "line": 22661,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "建造时间、挖掘时间、制作速度倍率",
+      "methods": [
+        "set_ctw_enhancement"
+      ],
+      "page": "world",
+      "view": "rates",
+      "status": "条件可用",
+      "note": "时间倍率越小越快；速度倍率越大越快，界面分别标明。",
+      "id": "F046",
+      "evidence": [
+        {
+          "method": "set_ctw_enhancement",
+          "file": "craft_web_v1.0.py",
+          "line": 22661,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "伤害、爆炸范围与物品技能经验倍率",
+      "methods": [
+        "set_ctw_enhancement"
+      ],
+      "page": "world",
+      "view": "rates",
+      "status": "条件可用",
+      "note": "",
+      "id": "F047",
+      "evidence": [
+        {
+          "method": "set_ctw_enhancement",
+          "file": "craft_web_v1.0.py",
+          "line": 22661,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "金字塔与召唤标记法术限制",
+      "methods": [
+        "set_ctw_enhancement"
+      ],
+      "page": "world",
+      "view": "rates",
+      "status": "条件可用",
+      "note": "",
+      "id": "F048",
+      "evidence": [
+        {
+          "method": "set_ctw_enhancement",
+          "file": "craft_web_v1.0.py",
+          "line": 22661,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "潘多拉目录、下一事件、倒计时与随机恢复",
+      "methods": [
+        "get_pandora_events",
+        "get_pandora_status",
+        "force_pandora_event",
+        "set_pandora_spawn_timer",
+        "restore_pandora_events"
+      ],
+      "page": "world",
+      "view": "pandora",
+      "status": "条件可用",
+      "note": "",
+      "id": "F049",
+      "evidence": [
+        {
+          "method": "get_pandora_events",
+          "file": "craft_web_v1.0.py",
+          "line": 15786,
+          "frontend_literal_calls": 5
+        },
+        {
+          "method": "get_pandora_status",
+          "file": "craft_web_v1.0.py",
+          "line": 16083,
+          "frontend_literal_calls": 6
+        },
+        {
+          "method": "force_pandora_event",
+          "file": "craft_web_v1.0.py",
+          "line": 15809,
+          "frontend_literal_calls": 7
+        },
+        {
+          "method": "set_pandora_spawn_timer",
+          "file": "craft_web_v1.0.py",
+          "line": 16566,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "restore_pandora_events",
+          "file": "craft_web_v1.0.py",
+          "line": 15874,
+          "frontend_literal_calls": 7
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "红门事件状态、倒计时及整场结束",
+      "methods": [
+        "get_monster_portal_event_state",
+        "get_wave_countdown_state",
+        "write_timer",
+        "end_current_monster_portal_event"
+      ],
+      "page": "world",
+      "view": "director",
+      "status": "条件可用",
+      "note": "不把结束整场红门事件误写成关闭指定自然门。",
+      "id": "F050",
+      "evidence": [
+        {
+          "method": "get_monster_portal_event_state",
+          "file": "craft_web_v1.0.py",
+          "line": 14998,
+          "frontend_literal_calls": 3
+        },
+        {
+          "method": "get_wave_countdown_state",
+          "file": "craft_web_v1.0.py",
+          "line": 11166,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "write_timer",
+          "file": "craft_web_v1.0.py",
+          "line": 11188,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "end_current_monster_portal_event",
+          "file": "craft_web_v1.0.py",
+          "line": 15074,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "红门多点场景、地形预览与生成",
+      "methods": [
+        "get_portal_director_grid_map",
+        "get_portal_director_surface_profile",
+        "spawn_monster_portal"
+      ],
+      "page": "world",
+      "view": "director",
+      "status": "条件可用",
+      "note": "支持单点、双门、三门、区域、直线、环形等；受夜晚等条件限制。",
+      "id": "F051",
+      "evidence": [
+        {
+          "method": "get_portal_director_grid_map",
+          "file": "craft_web_v1.0.py",
+          "line": 6647,
+          "frontend_literal_calls": 3
+        },
+        {
+          "method": "get_portal_director_surface_profile",
+          "file": "craft_web_v1.0.py",
+          "line": 6606,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "spawn_monster_portal",
+          "file": "craft_web_v1.0.py",
+          "line": 14929,
+          "frontend_literal_calls": 2
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "导演方案保存、复制、导入与导出",
+      "methods": [
+        "get_portal_director_presets",
+        "save_portal_director_preset",
+        "rename_portal_director_preset",
+        "copy_portal_director_preset",
+        "import_portal_director_presets",
+        "export_portal_director_presets"
+      ],
+      "page": "world",
+      "view": "director",
+      "status": "条件可用",
+      "note": "",
+      "id": "F052",
+      "evidence": [
+        {
+          "method": "get_portal_director_presets",
+          "file": "craft_web_v1.0.py",
+          "line": 15209,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "save_portal_director_preset",
+          "file": "craft_web_v1.0.py",
+          "line": 15219,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "rename_portal_director_preset",
+          "file": "craft_web_v1.0.py",
+          "line": 15236,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "copy_portal_director_preset",
+          "file": "craft_web_v1.0.py",
+          "line": 15255,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "import_portal_director_presets",
+          "file": "craft_web_v1.0.py",
+          "line": 15275,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "export_portal_director_presets",
+          "file": "craft_web_v1.0.py",
+          "line": 15262,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "世界与辅助",
+      "title": "环境、任务与世界诊断",
+      "methods": [
+        "get_environment_state",
+        "get_world_diagnostics"
+      ],
+      "page": "tools",
+      "view": "diagnostics",
+      "status": "条件可用",
+      "note": "",
+      "id": "F053",
+      "evidence": [
+        {
+          "method": "get_environment_state",
+          "file": "craft_web_v1.0.py",
+          "line": 5690,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_world_diagnostics",
+          "file": "craft_web_v1.0.py",
+          "line": 16495,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "地图读取、视口刷新、标注与图层",
+      "methods": [
+        "map_scan",
+        "map_metadata",
+        "map_status",
+        "map_read_regions",
+        "get_map_pins",
+        "save_map_pins"
+      ],
+      "page": "map",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F054",
+      "evidence": [
+        {
+          "method": "map_scan",
+          "file": "craft_web_v1.0.py",
+          "line": 6703,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "map_metadata",
+          "file": "craft_web_v1.0.py",
+          "line": 6585,
+          "frontend_literal_calls": 3
+        },
+        {
+          "method": "map_status",
+          "file": "craft_web_v1.0.py",
+          "line": 6767,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "map_read_regions",
+          "file": "craft_web_v1.0.py",
+          "line": 6820,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_map_pins",
+          "file": "craft_web_v1.0.py",
+          "line": 6952,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "save_map_pins",
+          "file": "craft_web_v1.0.py",
+          "line": 6975,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "方块、前景、区域、水位及探索状态",
+      "methods": [
+        "set_map_write_enabled",
+        "map_apply_cells",
+        "map_replace",
+        "map_replace_front",
+        "map_set_water",
+        "map_set_explored",
+        "map_explore_all"
+      ],
+      "page": "map",
+      "view": "",
+      "status": "条件可用",
+      "note": "全图可见补丁和写入探索状态是两种不同操作。",
+      "id": "F055",
+      "evidence": [
+        {
+          "method": "set_map_write_enabled",
+          "file": "craft_web_v1.0.py",
+          "line": 7297,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "map_apply_cells",
+          "file": "craft_web_v1.0.py",
+          "line": 7045,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "map_replace",
+          "file": "craft_web_v1.0.py",
+          "line": 6990,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "map_replace_front",
+          "file": "craft_web_v1.0.py",
+          "line": 7018,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "map_set_water",
+          "file": "craft_web_v1.0.py",
+          "line": 7098,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "map_set_explored",
+          "file": "craft_web_v1.0.py",
+          "line": 7119,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "map_explore_all",
+          "file": "craft_web_v1.0.py",
+          "line": 7165,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "全图填充与清空",
+      "methods": [
+        "map_fill",
+        "map_clear"
+      ],
+      "page": "map",
+      "view": "structures",
+      "status": "条件可用",
+      "note": "独立于选区编辑，采用明确作用范围。",
+      "id": "F056",
+      "evidence": [
+        {
+          "method": "map_fill",
+          "file": "craft_web_v1.0.py",
+          "line": 7239,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "map_clear",
+          "file": "craft_web_v1.0.py",
+          "line": 7268,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "结构目录、放置预览与资源状态",
+      "methods": [
+        "get_structure_catalog",
+        "get_structure_resource_status",
+        "place_structure"
+      ],
+      "page": "map",
+      "view": "structures",
+      "status": "条件可用",
+      "note": "",
+      "id": "F057",
+      "evidence": [
+        {
+          "method": "get_structure_catalog",
+          "file": "craft_web_v1.0.py",
+          "line": 7660,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "get_structure_resource_status",
+          "file": "craft_web_v1.0.py",
+          "line": 7697,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "place_structure",
+          "file": "craft_web_v1.0.py",
+          "line": 8628,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "结构轮廓、对象扫描与完整删除",
+      "methods": [
+        "scan_map_structures",
+        "scan_map_world_objects",
+        "delete_structure_complete"
+      ],
+      "page": "map",
+      "view": "structures",
+      "status": "条件可用",
+      "note": "轮廓来源与精确/估计状态可见；估计轮廓不能当精确删除依据。",
+      "id": "F058",
+      "evidence": [
+        {
+          "method": "scan_map_structures",
+          "file": "craft_web_v1.0.py",
+          "line": 7759,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "scan_map_world_objects",
+          "file": "craft_web_v1.0.py",
+          "line": 8000,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "delete_structure_complete",
+          "file": "craft_web_v1.0.py",
+          "line": 9127,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "结构传送门原生激活",
+      "methods": [
+        "activate_structure_portal"
+      ],
+      "page": "map",
+      "view": "structures",
+      "status": "条件可用",
+      "note": "副本链路已接入，游戏内激活仍待验证",
+      "id": "F059",
+      "evidence": [
+        {
+          "method": "activate_structure_portal",
+          "file": "craft_web_v1.0.py",
+          "line": 8794,
+          "frontend_literal_calls": 0,
+          "note": "已完成五项部件核对、目录重开、临时应用与逐字节回退。游戏内激活、部件消耗、通行和保存重进未验证。"
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "特殊实体目录、单个和批量生成",
+      "methods": [
+        "get_special_entity_catalog",
+        "spawn_special_entity",
+        "spawn_special_entity_batch"
+      ],
+      "page": "map",
+      "view": "entities",
+      "status": "条件可用",
+      "note": "",
+      "id": "F060",
+      "evidence": [
+        {
+          "method": "get_special_entity_catalog",
+          "file": "craft_web_v1.0.py",
+          "line": 8171,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "spawn_special_entity",
+          "file": "craft_web_v1.0.py",
+          "line": 8261,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "spawn_special_entity_batch",
+          "file": "craft_web_v1.0.py",
+          "line": 8355,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "复制实体与选区实体删除",
+      "methods": [
+        "spawn_special_entities",
+        "delete_special_entities_in_cells"
+      ],
+      "page": "map",
+      "view": "entities",
+      "status": "条件可用",
+      "note": "",
+      "id": "F061",
+      "evidence": [
+        {
+          "method": "spawn_special_entities",
+          "file": "craft_web_v1.0.py",
+          "line": 8398,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "delete_special_entities_in_cells",
+          "file": "craft_web_v1.0.py",
+          "line": 8446,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "方块收藏、找矿与矮人定位",
+      "methods": [
+        "get_map_favorite_blocks",
+        "save_map_favorite_blocks",
+        "map_find_resource",
+        "map_dwarf_markers"
+      ],
+      "page": "map",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F062",
+      "evidence": [
+        {
+          "method": "get_map_favorite_blocks",
+          "file": "craft_web_v1.0.py",
+          "line": 6557,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "save_map_favorite_blocks",
+          "file": "craft_web_v1.0.py",
+          "line": 6570,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "map_find_resource",
+          "file": "craft_web_v1.0.py",
+          "line": 6898,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "map_dwarf_markers",
+          "file": "craft_web_v1.0.py",
+          "line": 6797,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "地图编辑",
+      "title": "旧结构隐藏与神庙实体删除探针",
+      "methods": [
+        "delete_structure_native",
+        "delete_sand_temple_entity_native"
+      ],
+      "page": "map",
+      "view": "structures",
+      "status": "暂时停用",
+      "note": "最终策略为实验性并拒绝执行；不升级为普通可用删除。",
+      "id": "F063",
+      "evidence": [
+        {
+          "method": "delete_structure_native",
+          "file": "craft_web_v1.0.py",
+          "line": 9366,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "delete_sand_temple_entity_native",
+          "file": "craft_web_v1.0.py",
+          "line": 9459,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "存档与工具",
+      "title": "离线槽位、备份、校验与快照恢复",
+      "methods": [
+        "get_save_manager_catalog",
+        "backup_save_slot",
+        "verify_save_snapshot",
+        "prepare_save_restore",
+        "restore_save_snapshot",
+        "open_save_slot_folder"
+      ],
+      "page": "saves",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F064",
+      "evidence": [
+        {
+          "method": "get_save_manager_catalog",
+          "file": "craft_web_v1.0.py",
+          "line": 26719,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "backup_save_slot",
+          "file": "craft_web_v1.0.py",
+          "line": 26770,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "verify_save_snapshot",
+          "file": "craft_web_v1.0.py",
+          "line": 26779,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "prepare_save_restore",
+          "file": "craft_web_v1.0.py",
+          "line": 26804,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "restore_save_snapshot",
+          "file": "craft_web_v1.0.py",
+          "line": 26817,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "open_save_slot_folder",
+          "file": "craft_web_v1.0.py",
+          "line": 26759,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "存档与工具",
+      "title": "离线库存与科技查看",
+      "methods": [
+        "get_offline_save_data"
+      ],
+      "page": "saves",
+      "view": "",
+      "status": "条件可用",
+      "note": "",
+      "id": "F065",
+      "evidence": [
+        {
+          "method": "get_offline_save_data",
+          "file": "craft_web_v1.0.py",
+          "line": 26363,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "存档与工具",
+      "title": "现有库存发放与科技修改候选预览",
+      "methods": [
+        "prepare_offline_inventory_edit",
+        "prepare_offline_inventory_grant",
+        "prepare_offline_technology_edit",
+        "confirm_offline_save_edit"
+      ],
+      "page": "saves",
+      "view": "inventory",
+      "status": "条件可用",
+      "note": "游戏必须完全退出；只处理已解析且唯一的既有库存记录，不能新增物品类型。",
+      "id": "F066",
+      "evidence": [
+        {
+          "method": "prepare_offline_inventory_edit",
+          "file": "craft_web_v1.0.py",
+          "line": 26528,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "prepare_offline_inventory_grant",
+          "file": "craft_web_v1.0.py",
+          "line": 26532,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "prepare_offline_technology_edit",
+          "file": "craft_web_v1.0.py",
+          "line": 26594,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "confirm_offline_save_edit",
+          "file": "craft_web_v1.0.py",
+          "line": 26598,
+          "frontend_literal_calls": 4
+        }
+      ]
+    },
+    {
+      "group": "存档与工具",
+      "title": "操作历史、撤销、重做与重新进入确认",
+      "methods": [
+        "get_operation_history",
+        "get_operation_history_state",
+        "undo_operation",
+        "redo_operation",
+        "confirm_runtime_operation_reentry"
+      ],
+      "page": "tools",
+      "view": "history",
+      "status": "条件可用",
+      "note": "按单项可撤销状态呈现，不能承诺所有操作均可撤销。",
+      "id": "F067",
+      "evidence": [
+        {
+          "method": "get_operation_history",
+          "file": "craft_web_v1.0.py",
+          "line": 3490,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "get_operation_history_state",
+          "file": "craft_web_v1.0.py",
+          "line": 3496,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "undo_operation",
+          "file": "craft_web_v1.0.py",
+          "line": 3678,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "redo_operation",
+          "file": "craft_web_v1.0.py",
+          "line": 3856,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "confirm_runtime_operation_reentry",
+          "file": "craft_web_v1.0.py",
+          "line": 3512,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "存档与工具",
+      "title": "连接预检、Doctor 与报告导出",
+      "methods": [
+        "get_connection_preflight_report",
+        "get_compatibility_doctor",
+        "export_connection_preflight_report",
+        "get_native_layout_status",
+        "get_write_safety_status"
+      ],
+      "page": "tools",
+      "view": "diagnostics",
+      "status": "条件可用",
+      "note": "",
+      "id": "F068",
+      "evidence": [
+        {
+          "method": "get_connection_preflight_report",
+          "file": "craft_web_v1.0.py",
+          "line": 5151,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "get_compatibility_doctor",
+          "file": "craft_web_v1.0.py",
+          "line": 4975,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "export_connection_preflight_report",
+          "file": "craft_web_v1.0.py",
+          "line": 5213,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "get_native_layout_status",
+          "file": "craft_web_v1.0.py",
+          "line": 2911,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "get_write_safety_status",
+          "file": "craft_web_v1.0.py",
+          "line": 5428,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "存档与工具",
+      "title": "本地数据目录与内嵌数据",
+      "methods": [
+        "read_embedded_data",
+        "sync_local_data",
+        "choose_local_game_dir"
+      ],
+      "page": "tools",
+      "view": "data",
+      "status": "条件可用",
+      "note": "",
+      "id": "F069",
+      "evidence": [
+        {
+          "method": "read_embedded_data",
+          "file": "craft_web_v1.0.py",
+          "line": 4835,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "sync_local_data",
+          "file": "craft_web_v1.0.py",
+          "line": 4810,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "choose_local_game_dir",
+          "file": "craft_web_v1.0.py",
+          "line": 4853,
+          "frontend_literal_calls": 0
+        }
+      ]
+    },
+    {
+      "group": "存档与工具",
+      "title": "更新检查、暂存、校验与应用",
+      "methods": [
+        "get_update_info",
+        "check_for_update",
+        "stage_update",
+        "apply_staged_update"
+      ],
+      "page": "tools",
+      "view": "updates",
+      "status": "条件可用",
+      "note": "",
+      "id": "F070",
+      "evidence": [
+        {
+          "method": "get_update_info",
+          "file": "craft_web_v1.0.py",
+          "line": 4363,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "check_for_update",
+          "file": "craft_web_v1.0.py",
+          "line": 4425,
+          "frontend_literal_calls": 2
+        },
+        {
+          "method": "stage_update",
+          "file": "craft_web_v1.0.py",
+          "line": 4480,
+          "frontend_literal_calls": 1
+        },
+        {
+          "method": "apply_staged_update",
+          "file": "craft_web_v1.0.py",
+          "line": 4554,
+          "frontend_literal_calls": 1
+        }
+      ]
+    },
+    {
+      "group": "存档与工具",
+      "title": "稳定基线状态与回归入口",
+      "methods": [
+        "get_stable_baseline_status",
+        "run_stable_baseline_regression"
+      ],
+      "page": "tools",
+      "view": "diagnostics",
+      "status": "条件可用",
+      "note": "开发与排查入口，不安排在普通首页。",
+      "id": "F071",
+      "evidence": [
+        {
+          "method": "get_stable_baseline_status",
+          "file": "craft_web_v1.0.py",
+          "line": 5249,
+          "frontend_literal_calls": 0
+        },
+        {
+          "method": "run_stable_baseline_regression",
+          "file": "craft_web_v1.0.py",
+          "line": 5301,
+          "frontend_literal_calls": 0
+        }
+      ]
+    }
+  ]
+}

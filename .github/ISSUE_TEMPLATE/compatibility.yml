@@ -12,14 +12,14 @@ body:
     id: modifier-version
     attributes:
       label: 修改器版本
-      placeholder: 例如 v1.0.0
+      placeholder: 例如 v2.0.0
     validations:
       required: true
   - type: input
     id: game-version
     attributes:
       label: 游戏版本、平台与语言
-      placeholder: 例如 Steam 1.11.009 / 简体中文
+      placeholder: 例如 Steam 27594712 / 简体中文
     validations:
       required: true
   - type: textarea

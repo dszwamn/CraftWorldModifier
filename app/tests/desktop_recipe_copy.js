@@ -1,0 +1,105 @@
+// Drive production IPC. Rust redirects all exports to an isolated report folder.
+(() => {
+  'use strict';
+  if(window!==window.top)return;
+  const q=s=>document.querySelector(s),all=s=>Array.from(document.querySelectorAll(s)),rc=k=>q('#rc-'+k);
+  const result={ok:false,checks:0};
+  const check=(v,m)=>{if(!v)throw Error(m);result.checks++;};
+  const message=()=>rc('status')?.textContent||q('#recipe-notice')?.textContent||'';
+  const wait=async(fn,m)=>{
+    const start=performance.now();
+    while(!fn()){
+      if(performance.now()-start>18000)throw Error(m+' '+message());
+      await new Promise(done=>setTimeout(done,75));
+    }
+  };
+  const fill=(node,v,kind='input')=>{node.value=String(v);node.dispatchEvent(new Event(kind,{bubbles:true}));};
+  const fits=s=>all(s).every(e=>!e.clientWidth||e.scrollWidth<=e.clientWidth+1&&e.scrollHeight<=e.clientHeight+1);
+  const close=()=>q('.dialog-head [data-action="close-dialog"]').click();
+  const open=()=>q('[data-rc-open]'),add=()=>q('[data-rc-add]');
+  async function run(){
+    await wait(()=>window.CTWLive && window.__TAURI__?.core?.invoke,'init');
+    const invoke=window.__TAURI__.core.invoke;
+    const catalog=await invoke('get_recipe_editor_catalog');
+    const rows=catalog.recipes.filter(r=>r.editable && r.duplicates>1);
+    const first=rows.find(r=>rows.some(other=>r.id===other.id&&r.file!==other.file));
+    const second=rows.find(r=>first?.id===r.id&&first.file!==r.file);
+    check(first&&second,'need repeated recipes across two files');
+    window.navigate('items','recipes');
+    await window.CTWLive.refresh();
+    await wait(()=>open()&&!open().disabled&&q('#recipe-filter')&&q('[data-craft-cell]'),'ready');
+    check(!q('#recipe-copy')&&open().textContent==='副本清单','no automatic preview');
+    const ids=catalog.materials.map(item=>item.id);
+    check(ids.length===new Set(ids).size&&ids.includes('wood'),'offline material list');
+    const special=ids.filter(id=>id.includes('-'));
+    const change=async(row,n,id)=>{
+      fill(q('#recipe-filter'),row.id);
+      const target=()=>all('[data-recipe-key]').find(e=>e.dataset.recipeKey===row.key);
+      await wait(()=>target(),'recipe');
+      target().click();
+      await wait(()=>target()?.classList.contains('active')&&all('[data-craft-cell]').length===9,'selected recipe');
+      check(q('[data-v2="save-runtime-recipe"]').disabled,'ambiguous runtime');
+      check(add().disabled,'initially unchanged');
+      fill(q('#material-filter'),id);
+      const option=()=>all('[data-material-id]:enabled').find(e=>e.dataset.materialId===id);
+      await wait(option,'material '+id);
+      q('[data-craft-cell="'+n+'"]').click();
+      option().click();
+      check(q('[data-craft-cell="'+n+'"]').title===id,'exact material '+id);
+      check(!add().disabled,'change');
+      add().click();
+      check(add().disabled&&add().textContent==='已加入','staged');
+    };
+    await change(first,0,special[0]||'wood');
+    await change(second,8,special[1]||'wood');
+    check(open().textContent.includes('2'),'two unique sources');
+    check(fits('.recipe-main,.recipe-main .card-footer,.recipe-main .card-footer .btn,[data-rc-open]'),'grid overflow');
+    open().click();
+    check(rc('total').innerText.includes('2 个文件')&&all('.rc-card').length===2,'grouping');
+    check(rc('export').disabled && rc('verify').disabled && !rc('preview').disabled,'review needed');
+    q('[data-rc-remove]').click();check(all('.rc-card').length===1,'remove');
+    rc('undo').click();check(all('.rc-card').length===2,'undo');
+    rc('redo').click();check(all('.rc-card').length===1,'redo');
+    rc('undo').click();
+    rc('preview').click();
+    await wait(()=>!rc('preview').disabled,'preview');
+    check(!rc('export').disabled&&message().includes('逐字节回退通过'),'preview '+message());
+    check(fits('.dialog,#recipe-copy,.rc-line,.rc-line .btn'),'review overflow');
+    q('[data-rc-edit]').click();
+    await wait(()=>all('[data-craft-cell]').length===9&&add().textContent==='已加入','edit previous');
+    check(q('#recipe-rows .active').dataset.recipeKey===first.key,'original source');
+    open().click();
+    check(rc('export').disabled,'review invalidated');
+    rc('preview').click();
+    await wait(()=>!rc('export').disabled,'second review');
+    rc('export').click();
+    await wait(()=>!rc('preview').disabled,'export');
+    check(message().includes('recipe-project.json')&&rc('export').disabled,'export '+message());
+    check(fits('.dialog,#recipe-copy,.rc-line'),'export overflow');
+    check(!rc('verify').disabled,'post-export verification available');
+    rc('verify').click();
+    check(rc('clear').disabled&&rc('verify').disabled&&rc('export').disabled,'busy during verification');
+    await wait(()=>!rc('preview').disabled,'verify');
+    check(message().includes('副本一致 · 2 个 XML · 2 条配方共 2 格变更'),'verified folders '+message());
+    check(!rc('verify').disabled&&rc('export').disabled,'no repeated export');
+    check(fits('.dialog,#recipe-copy,.rc-line,.rc-line .btn'),'verification overflow');
+    rc('clear').click();
+    check(rc('preview').disabled&&rc('verify').disabled&&rc('export').disabled,'empty state');
+    const transfer=new DataTransfer();
+    transfer.items.add(new File(['{"format":"broken"}'],'invalid.json',{type:'application/json'}));
+    rc('file').files=transfer.files;
+    rc('file').dispatchEvent(new Event('change',{bubbles:true}));
+    await wait(()=>!rc('import').disabled,'invalid import');
+    check(message().includes('格式')&&!all('.rc-card').length,'bad import');
+    rc('undo').click();check(all('.rc-card').length===2,'recover after failed import');
+    close();
+    const reread=await invoke('get_recipe_editor_catalog');
+    check(catalog.count===reread.count&&[first,second].every(r=>reread.recipes.some(i=>i.key===r.key&&i.file_revision===r.file_revision)),'original files');
+    check(!window.__CTW_ERRORS?.length,'errors');
+    result.entries=catalog.count;result.repeated=rows.length;
+    result.materials=ids.length;result.selected=[special[0]||'wood',special[1]||'wood'];
+    result.id=first.id;result.ok=true;
+  }
+  document.addEventListener('DOMContentLoaded',()=>run().catch(e=>{result.error=String(e?.message||e).slice(0,235);})
+    .finally(()=>{document.title='CTW_TEST_RESULT:'+JSON.stringify(result);}),{once:true});
+})();

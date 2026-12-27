@@ -1,0 +1,320 @@
+<!--
+  桌面外壳补丁：由 build.ps1 注入到设计稿末尾。
+  窗口控件、拖拽区和加载指示。页面数据由 live-data.js 统一管理。
+-->
+<style>
+  /* ── 自绘窗口控件 ── */
+  .app-winctl{
+    position:fixed;top:0;right:0;height:68px;display:flex;align-items:center;
+    padding-right:6px;z-index:9500;-webkit-app-region:no-drag;
+  }
+  .app-winctl button{
+    width:44px;height:40px;border:0;border-radius:6px;background:transparent;
+    color:#a2aab2;display:grid;place-items:center;cursor:pointer;
+    transition:background .12s,color .12s;
+  }
+  .app-winctl button:hover{background:#282d32;color:#f0f0ed}
+  .app-winctl button[data-wc="close"]:hover{background:#b84949;color:#fff}
+  .app-winctl svg{display:block}
+  /* 给窗口控件让位，避免顶栏右侧图标被压住 */
+  .topbar{padding-right:146px !important}
+
+  /* 所有异步读取统一使用轻量的加载状态，避免不同页面各自显示一套
+     冗长提示，或在空面板里只留下孤零零的一行文字。 */
+  .ctw-loading-text{
+    display:inline-flex;align-items:center;gap:8px;color:#aab3bd;
+  }
+  .ctw-loading-text::before{
+    content:"";width:9px;height:9px;border:2px solid #4b5662;
+    border-top-color:#efbd73;border-radius:50%;animation:ctw-loading-spin .8s linear infinite;
+    flex:0 0 auto;
+  }
+  @keyframes ctw-loading-spin{to{transform:rotate(360deg)}}
+</style>
+
+<div class="app-winctl" aria-label="窗口控制">
+  <button data-wc="min" title="最小化" aria-label="最小化">
+    <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.3"/></svg>
+  </button>
+  <button data-wc="max" title="最大化" aria-label="最大化">
+    <svg width="12" height="12" viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+  </button>
+  <button data-wc="close" title="关闭" aria-label="关闭">
+    <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.3"/></svg>
+  </button>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var TAURI = window.__TAURI__;
+  var invoke = TAURI && TAURI.core && TAURI.core.invoke;
+  function call(name, args) {
+    if (!invoke) return Promise.reject(new Error('桌面窗口服务不可用'));
+    return invoke(name, args || {});
+  }
+
+  /* ── 1. 拖拽区：顶栏及其非交互子元素 ── */
+  async function copyText(value) {
+    if (!value) return false;
+    try { await navigator.clipboard.writeText(value);return true; }
+    catch {
+      const temp=document.createElement('textarea'), focus=document.activeElement;
+      temp.value=value;temp.style.cssText='position:fixed;top:0;left:-10000px;';
+      temp.readOnly=true;document.body.appendChild(temp);
+      try {temp.select();return document.execCommand('copy');}
+      catch {return false;}
+      finally {temp.remove();focus?.focus({preventScroll:true});}
+    }
+  }
+  async function projectAction(event) {
+    const button=event.target.closest('[data-project-home],[data-copy-project]');
+    if(!button)return;
+    event.preventDefault();event.stopImmediatePropagation();
+    if(event.button>1)return;
+    const row=button.closest('.toolbox-contact');
+    const message=row.querySelector('#project-feedback');
+    if(button.matches('[data-project-home]')){
+      try{await call('open_project_repository');message.textContent='已交给默认浏览器打开。';}
+      catch{message.textContent='无法打开浏览器，请复制链接后访问。';}
+      return;
+    }
+    const isQQ=button.dataset.copyProject==='qq';
+    const value=isQQ?row.querySelector('[data-author-qq]').textContent:row.querySelector('[data-project-home]').href;
+    message.textContent=await copyText(value)?(isQQ?'已复制 QQ 号':'已复制仓库链接'):'复制失败，请选中文字后按 Ctrl + C。';
+  }
+  window.addEventListener('click',projectAction,true);
+  window.addEventListener('auxclick',projectAction,true);
+
+  // Suppress WebView's page commands. Let the canvas receive its own gestures.
+  let textMenu;
+  function dismissTextMenu(){textMenu?.remove();textMenu=null;}
+  window.addEventListener('contextmenu',event=>{
+    event.preventDefault();
+    dismissTextMenu();
+    const field=event.target.closest('textarea,input:not([type]),input:is([type=text],[type=search],[type=url],[type=email],[type=tel],[type=number])');
+    if(!field||field.disabled)return;
+    const menu=textMenu=document.createElement('div');
+    menu.setAttribute('role','group');menu.setAttribute('aria-label','编辑文本');
+    menu.className='toolbox-edit-menu';
+    menu.onmousedown=e=>e.preventDefault();
+    const action=(title,shortcut,enabled,fn)=>{
+      const b=document.createElement('button');
+      b.type='button';b.disabled=!enabled;b.textContent=title;
+      const hint=document.createElement('small');hint.textContent=shortcut;b.appendChild(hint);
+      b.onclick=async e=>{
+        e.preventDefault();e.stopPropagation();dismissTextMenu();
+        if(!field.isConnected||field.disabled)return;
+        field.focus({preventScroll:true});
+        try {if(!(await fn()))throw Error();}
+        catch {if(typeof toast==='function')toast('请使用 '+shortcut+' '+title+'。');}
+      };
+      menu.appendChild(b);
+    };
+    const selection=field.selectionStart==null?String(window.getSelection()||''):
+      field.value.slice(field.selectionStart,field.selectionEnd);
+    action('剪切','Ctrl + X',!!selection&&!field.readOnly,()=>document.execCommand('cut'));
+    action('复制','Ctrl + C',!!selection,()=>copyText(selection));
+    action('粘贴','Ctrl + V',!field.readOnly,async()=>{
+      const value=await navigator.clipboard.readText();
+      return !!value&&document.activeElement===field&&!field.readOnly&&document.execCommand('insertText',false,value);
+    });
+    action('全选','Ctrl + A',!!field.value,()=>{field.select();return true;});
+    document.body.appendChild(menu);
+    const pos=field.getBoundingClientRect();
+    menu.style.left=Math.max(4,Math.min(event.clientX||pos.left,innerWidth-menu.offsetWidth-6))+'px';
+    menu.style.top=Math.max(4,Math.min(event.clientY||pos.bottom,innerHeight-menu.offsetHeight-6))+'px';
+  },true);
+  window.addEventListener('pointerdown',e=>{if(textMenu&&!textMenu.contains(e.target))dismissTextMenu();},true);
+  window.addEventListener('blur',dismissTextMenu);
+  window.addEventListener('resize',dismissTextMenu);
+  window.addEventListener('scroll',dismissTextMenu,true);
+  window.addEventListener('keydown',e=>{
+    if(textMenu){
+      dismissTextMenu();
+      if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();return;}
+    }
+    if(e.key==='F5'||e.key==='F12'||(e.ctrlKey&&!e.altKey&&
+        (['p','r','s','u'].includes(e.key.toLowerCase())||e.shiftKey&&['i','j'].includes(e.key.toLowerCase()))))e.preventDefault();
+  },true);
+
+  function markDragRegions() {
+    var bar = document.querySelector('.topbar');
+    if (!bar) return;
+    bar.setAttribute('data-tauri-drag-region', '');
+    Array.prototype.forEach.call(bar.querySelectorAll('*'), function (el) {
+      if (el.closest('button,input,select,a,.search-command,.world-select,.top-mode')) return;
+      el.setAttribute('data-tauri-drag-region', '');
+    });
+    // 双击顶栏最大化 / 还原
+    bar.addEventListener('dblclick', function (event) {
+      if (event.target.closest('button, input, select, a, .top-mode')) return;
+      toggleMaximize();
+    });
+  }
+
+  /* ── 2. 窗口控件 ── */
+  function toggleMaximize() {
+    call('toggle_maximize_window').catch(function () {});
+  }
+
+  /* 窗口拖动：Tauri 的 data-tauri-drag-region 在无边框窗口上并不总是生效，
+     这里直接调 startDragging()，不依赖属性注入。 */
+  function enableWindowDrag() {
+    var bar = document.querySelector('.topbar');
+    if (!bar) return;
+    bar.addEventListener('mousedown', function (event) {
+      if (event.button !== 0) return;
+      // 交互控件上不启动拖动，否则点搜索框/存档选择会变成拖窗口
+      if (event.target.closest('button, input, select, a, .search-command, .world-select, .top-mode')) return;
+      call('start_drag').catch(function () {});
+    });
+  }
+
+  /* 窗口缩放：无边框窗口在 Windows 上没有系统边框，必须自己放命中区。
+     8 个 5~10px 的透明条，mousedown 时调 startResizeDragging。 */
+  var RESIZE_EDGES = [
+    ['North',     'left:0;right:0;top:0;height:5px;cursor:ns-resize'],
+    ['South',     'left:0;right:0;bottom:0;height:5px;cursor:ns-resize'],
+    ['West',      'top:0;bottom:0;left:0;width:5px;cursor:ew-resize'],
+    ['East',      'top:0;bottom:0;right:0;width:5px;cursor:ew-resize'],
+    ['NorthWest', 'top:0;left:0;width:9px;height:9px;cursor:nwse-resize'],
+    ['NorthEast', 'top:0;right:0;width:9px;height:9px;cursor:nesw-resize'],
+    ['SouthWest', 'bottom:0;left:0;width:9px;height:9px;cursor:nesw-resize'],
+    ['SouthEast', 'bottom:0;right:0;width:9px;height:9px;cursor:nwse-resize']
+  ];
+
+  function enableResizeHandles() {
+    var layer = document.createElement('div');
+    layer.setAttribute('data-shell', 'resize-layer');
+    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:9400';
+    RESIZE_EDGES.forEach(function (pair) {
+      var handle = document.createElement('div');
+      handle.style.cssText = 'position:fixed;pointer-events:auto;' + pair[1];
+      handle.addEventListener('mousedown', function (event) {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        call('start_resize', { direction: pair[0] }).catch(function () {});
+      });
+      layer.appendChild(handle);
+    });
+    document.body.appendChild(layer);
+  }
+
+  /* 窗口控件：走 Rust 命令。
+     `window.__TAURI__.window` 在无边框窗口下不存在，之前最小化/最大化点了没反应就是这个原因；
+     `invoke` 这条链路已经验证过，所以窗口操作也统一走它。 */
+  document.querySelector('.app-winctl').addEventListener('click', function (event) {
+    var btn = event.target.closest('button[data-wc]');
+    if (!btn) return;
+    var action = btn.getAttribute('data-wc');
+    if (action === 'min') call('minimize_window').catch(function () {});
+    else if (action === 'max') call('toggle_maximize_window').catch(function () {});
+    else if (action === 'close') call('close_window').catch(function () {});
+  });
+
+  // Remember only the elements this normalizer actually owns. A completed
+  // fetch must not leave a spinner behind or clear another widget's busy flag.
+  var loadingNodes = new WeakMap();
+  function updateLoadingText(node) {
+    var parent = node.parentElement;
+    if (!parent || !parent.isConnected || /^(SCRIPT|STYLE|TEXTAREA|INPUT|CODE|PRE|OPTION)$/i.test(parent.tagName)) return;
+    var value = String(node.nodeValue || '').trim();
+    if (!value || !/^(?:正在读取|读取中|正在扫描|正在校验|正在统计|正在核对|正在加载|正在调用 Rust 命令|检查连接中|等待读取|加载中|已附加\s*·\s*基址)/.test(value)) return;
+    if (parent.closest('#shell-error,[data-no-loading-normalize]') || /失败|错误|未通过|异常/.test(value)) return;
+    if (value !== '加载中...') node.nodeValue = '加载中...';
+    if (!loadingNodes.has(parent)) {
+      loadingNodes.set(parent, {busy:parent.getAttribute('aria-busy'), styled:parent.classList.contains('ctw-loading-text')});
+    }
+    if (!parent.classList.contains('ctw-loading-text')) parent.classList.add('ctw-loading-text');
+    if (parent.getAttribute('aria-busy') !== 'true') parent.setAttribute('aria-busy', 'true');
+  }
+
+  function normalizeLoadingUi(root) {
+    if (!root || !root.isConnected) return;
+    if (root.nodeType === Node.TEXT_NODE) return updateLoadingText(root);
+    if (root.nodeType !== Node.ELEMENT_NODE) return;
+    var walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    var node;
+    while ((node = walker.nextNode())) updateLoadingText(node);
+  }
+
+  function installLoadingNormalizer() {
+    normalizeLoadingUi(document.body);
+    var observer = new MutationObserver(function (changes) {
+      var dirty = new Set(), added = new Set();
+      for (var change of changes) {
+        var element = change.type === 'characterData' ? change.target.parentElement : change.target;
+        if (element && loadingNodes.has(element)) dirty.add(element);
+        if (change.type === 'characterData') added.add(change.target);
+        else for (var node of change.addedNodes) added.add(node);
+      }
+      for (var el of dirty) {
+        var state = loadingNodes.get(el);
+        if (Array.from(el.childNodes).some(function(n) {
+          return n.nodeType === Node.TEXT_NODE && n.nodeValue.trim() === '加载中...';
+        })) continue;
+        if (!state.styled) el.classList.remove('ctw-loading-text');
+        if (el.getAttribute('aria-busy') === 'true') {
+          if (state.busy === null) el.removeAttribute('aria-busy');
+          else el.setAttribute('aria-busy', state.busy);
+        }
+        loadingNodes.delete(el);
+      }
+      // A timestamp update touches one text node. Only walk an actual new subtree.
+      for (var fresh of added) {
+        if (fresh.isConnected && !added.has(fresh.parentNode)) normalizeLoadingUi(fresh);
+      }
+    });
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+  }
+
+  /* 弹窗打开时隐藏自绘窗口控件，避免和弹窗自己的关闭键叠在一起 */
+  function syncWinctl() {
+    var overlay = document.getElementById('overlay-root');
+    var bar = document.querySelector('.app-winctl');
+    if (!bar) return;
+    // 两种挂载都要覆盖：dialog() 用 .dialog，editDrawer() 用 .v2-drawer。
+    // 只判断 .dialog 会漏掉抽屉 —— 那正是「连接与数据状态」用的形式。
+    var dialogOpen = !!(overlay && overlay.children.length > 0);
+    bar.style.display = dialogOpen ? 'none' : 'flex';
+  }
+
+  function boot() {
+    markDragRegions();
+    installLoadingNormalizer();
+
+    var overlay = document.getElementById('overlay-root');
+    if (overlay) {
+      new MutationObserver(function () {
+        syncWinctl();
+        if (typeof fillDwarfNameDialog === 'function') fillDwarfNameDialog();
+      }).observe(overlay, { childList: true, subtree: true });
+    }
+    syncWinctl();
+    enableWindowDrag();
+    enableResizeHandles();
+
+    // 数据读取与页面重绘统一由 live-data.js 管理。
+    const badge=document.querySelector('.top-mode');
+    if(badge){
+      badge.style.cursor='pointer';
+      badge.setAttribute('role','button');
+      badge.setAttribute('tabindex','0');
+      badge.setAttribute('aria-label','查看连接状态与诊断');
+      const inspect=()=>navigate('tools','diagnostics');
+      badge.addEventListener('click',inspect);
+      badge.addEventListener('keydown',event=>{
+        if(event.key==='Enter'||event.key===' '){event.preventDefault();inspect();}
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+</script>

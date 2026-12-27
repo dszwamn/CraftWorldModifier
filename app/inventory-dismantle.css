@@ -1,0 +1,54 @@
+/* One responsive native dialog. No stock controls are shared with quantity editing. */
+#inventory-dismantle{box-sizing:border-box;margin:auto;padding:0;width:min(910px,94vw);max-width:94vw;max-height:min(85vh,820px);background:var(--panel);border:1px solid var(--line);border-radius:14px;color:var(--text);overflow:hidden;box-shadow:0 24px 90px #0007;font:inherit}
+#inventory-dismantle::backdrop{background:rgb(5 9 13 / .64)}
+#inventory-dismantle[open]{display:flex;flex-direction:column}
+#inventory-dismantle .ds-heading,#inventory-dismantle .ds-toolbar,#inventory-dismantle .ds-footer{display:flex;align-items:center;gap:10px;flex:none}
+#inventory-dismantle .ds-heading{padding:19px 22px 15px;justify-content:space-between;border-bottom:1px solid var(--line)}
+#inventory-dismantle h2{font-size:19px;line-height:1.35;margin:0}
+#inventory-dismantle .ds-heading .help{font-size:12px;margin:5px 0 0;color:var(--sub)}
+#inventory-dismantle .ds-heading button{font-size:23px;font-weight:400}
+#inventory-dismantle .ds-main{min-height:0;display:flex;flex-direction:column;overflow:auto}
+#inventory-dismantle .ds-toolbar{padding:12px 22px;flex-wrap:wrap}
+#inventory-dismantle .ds-spacer{flex:1}
+#inventory-dismantle .ds-toolbar label{display:flex;align-items:center;gap:10px;font-size:13px}
+#inventory-dismantle .ds-toolbar input,#inventory-dismantle .ds-item input{padding:4px 8px;width:86px;height:32px;font-size:14px}
+#inventory-dismantle .ds-item input[aria-invalid="true"]{border-color:var(--red,#ea8680);box-shadow:0 0 0 1px var(--red,#ea8680)}
+#inventory-dismantle .ds-grid{min-height:99px;overflow:auto;border-block:1px solid var(--line);scrollbar-gutter:stable}
+#inventory-dismantle .ds-line{display:grid;grid-template-columns:minmax(150px,1.1fr) 76px 100px 76px minmax(175px,1.25fr);gap:8px;align-items:center;padding:10px 22px;border-bottom:1px solid var(--line);font-size:13px;line-height:1.55;font-variant-numeric:tabular-nums}
+#inventory-dismantle .ds-line:last-child{border-bottom:none}
+#inventory-dismantle .ds-labels{position:sticky;top:0;z-index:1;color:var(--sub);background:var(--field);font-size:12px;padding-block:8px}
+#inventory-dismantle .ds-name{display:flex;align-items:center;min-width:0;gap:11px}
+#inventory-dismantle .ds-name>span:last-child{min-width:0}
+#inventory-dismantle .ds-name :is(b,small){display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#inventory-dismantle .ds-name small{color:var(--sub);font-size:11px}
+#inventory-dismantle .ds-icon{flex:none;display:inline-grid;place-items:center;pointer-events:none}
+#inventory-dismantle .ds-icon>*{display:grid;width:34px;height:34px;place-items:center}
+#inventory-dismantle [data-ds-yield]{overflow-wrap:anywhere}
+#inventory-dismantle .ds-random{display:block;color:var(--gold);font-size:12px}
+#inventory-dismantle .ds-omit :is(.ds-name,[data-ds-left],[data-ds-yield]){opacity:.55}
+#inventory-dismantle .ds-skipped{font-size:12px;color:var(--sub);padding:12px 22px 4px;flex:none}
+#inventory-dismantle .ds-skipped summary{cursor:pointer}
+#inventory-dismantle .ds-skipped>div{max-height:min(28vh,230px);overflow:auto}
+#inventory-dismantle .ds-skipped>div>div{padding-block:8px;display:grid;grid-template-columns:minmax(120px,1fr) 2fr;gap:14px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#inventory-dismantle .ds-info,#inventory-dismantle .ds-empty{padding:12px 22px;font-size:12px;line-height:1.65;color:var(--sub);flex:none}
+#inventory-dismantle .ds-warn{color:var(--gold);overflow-wrap:anywhere}
+#inventory-dismantle .ds-footer{padding:15px 22px;justify-content:flex-end;border-top:1px solid var(--line);flex-wrap:wrap}
+#inventory-dismantle .ds-totals{margin-right:auto;font-size:14px;font-weight:600}
+#inventory-dismantle .ds-progress{padding:20px 22px}
+#inventory-dismantle progress{width:100%;height:9px;accent-color:var(--gold);margin-top:15px}
+#inventory-dismantle .ds-result{padding:16px 22px;display:grid;overflow:auto;grid-template-columns:1fr 1fr;gap:22px}
+#inventory-dismantle .ds-result section{min-width:0}
+#inventory-dismantle .ds-result h3{font-size:13px;margin:0 0 8px;color:var(--sub)}
+#inventory-dismantle .ds-result section:last-child h3{color:var(--gold)}
+#inventory-dismantle .ds-result section>div{display:flex;align-items:center;gap:9px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}
+#inventory-dismantle .ds-result section>div>span{overflow-wrap:anywhere;min-width:0}
+#inventory-dismantle .ds-result section b{margin-left:auto;white-space:nowrap}
+#item-inspector .ds-single{display:inline-flex;align-items:center;gap:12px}
+#item-inspector .ds-single .textbtn{font-size:12px;color:var(--gold)}
+#item-inspector .ds-single button:disabled{opacity:.5;cursor:default}
+@media(max-height:760px){
+ #inventory-dismantle{max-height:92vh}
+ #inventory-dismantle .ds-skipped>div{max-height:125px}
+ #inventory-dismantle .ds-heading,#inventory-dismantle .ds-footer{padding-block:12px}
+}
+#inventory-dismantle .ds-cap{display:block;line-height:1.5;color:var(--gold);font-size:11px}

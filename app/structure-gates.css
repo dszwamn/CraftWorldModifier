@@ -1,0 +1,172 @@
+/* 标题栏、焦点和关闭按钮由桌面工具的 dialog 管理。 */
+.dialog:has(> #structure-gates) {
+  display:flex;
+  flex-direction:column;
+  width:96vw;
+  height:94vh;
+  max-height:94vh;
+  padding:14px 18px 16px;
+  overflow:hidden;
+}
+.dialog:has(> #structure-gates) > .dialog-head {flex:none;margin:0 0 11px}
+#structure-gates {
+  display:flex;
+  flex:1;
+  flex-direction:column;
+  gap:10px;
+  min-height:0;
+  color:var(--sub);
+  font:12px/1.55 var(--font);
+  font-variant-numeric:tabular-nums;
+}
+#structure-gates [hidden] {display:none!important}
+#structure-gates .btn {flex:none;margin:0;white-space:nowrap}
+#structure-gates strong {font-size:14px;font-weight:600;color:var(--text)}
+#structure-gates :is(button,canvas):focus-visible {outline:2px solid var(--gold);outline-offset:-2px}
+#structure-gates .sg-body {
+  display:grid;
+  flex:1;
+  grid-template-columns:minmax(0,1fr) clamp(298px,23vw,390px);
+  gap:16px;
+  min-height:0;
+}
+#structure-gates :is(.sg-map,.sg-side,.sg-detail) {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:auto minmax(0,1fr) auto;
+  min-height:0;
+  min-width:0;
+  gap:8px;
+}
+#structure-gates .sg-row {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  min-width:0;
+}
+#structure-gates .sg-tools {justify-content:flex-start}
+#structure-gates .sg-zoom {margin-left:auto;gap:0;background:var(--field);border-radius:6px}
+#structure-gates .sg-zoom .btn {width:31px;font-size:17px;padding:0}
+#structure-gates [data-gate-zoom] {width:60px;text-align:center;color:var(--text)}
+#structure-gates .sg-stage {
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  min-width:0;
+  min-height:0;
+  overflow:hidden;
+  border-radius:8px;
+  background:#14202a;
+  box-shadow:inset 0 0 0 1px #839bb630;
+}
+#structure-gates [data-gate-map] {display:block;flex:none;touch-action:none;cursor:crosshair}
+#structure-gates .sg-key {justify-content:flex-start;gap:14px;min-height:21px}
+#structure-gates .sg-key :is([data-state],.sg-picked) {display:flex;align-items:center;gap:5px;white-space:nowrap}
+#structure-gates .sg-key :is([data-state],.sg-picked)::before {
+  content:"";
+  width:10px;
+  height:10px;
+  border-radius:50%;
+  background:var(--pin,#ffd168);
+  box-shadow:0 0 0 1px #39485f99;
+}
+#structure-gates :is([data-gate-hover],[data-gate-title],.sg-name b) {
+  display:block;
+  overflow:hidden;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  min-width:0;
+}
+#structure-gates [data-gate-hover] {margin-left:auto}
+#structure-gates .sg-side {border-left:1px solid var(--line);padding-left:14px}
+#structure-gates .sg-side > .sg-row {min-height:29px}
+#structure-gates [data-gate-count] {color:var(--gold)}
+#structure-gates :is([data-gate-list],[data-gate-note],[data-gate-receipt],[data-gate-status]) {
+  min-height:0;
+  overflow:auto;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+  scrollbar-color:var(--muted) var(--field);
+  overflow-wrap:anywhere;
+}
+#structure-gates [data-gate-list] {scrollbar-gutter:stable;padding-right:5px}
+#structure-gates [data-gate-serial] {
+  display:grid;
+  width:100%;
+  grid-template-columns:auto minmax(0,1fr) auto;
+  align-items:center;
+  gap:10px;
+  padding:8px 10px;
+  border-radius:7px;
+  border:1px solid var(--line);
+  background:var(--field);
+  text-align:left;
+  font-size:12px;
+  line-height:1.6;
+}
+#structure-gates [data-gate-serial] + button {margin-top:5px}
+#structure-gates [data-gate-serial]:hover {background:var(--panel2);border-color:var(--muted)}
+#structure-gates [data-state=active] {--ink:var(--green);--pin:#7be1b0}
+#structure-gates [data-state=ready] {--ink:var(--blue);--pin:#8ed8ff}
+#structure-gates [data-state=other] {--ink:var(--muted);--pin:#c6cdd6}
+#structure-gates .sg-number {
+  min-width:34px;
+  padding:3px 5px;
+  border-radius:5px;
+  font-weight:650;
+  color:var(--ink);
+  background:var(--panel2);
+  text-align:center;
+}
+#structure-gates .sg-name {min-width:0}
+#structure-gates .sg-name b {color:var(--text);font-size:13px;font-weight:600}
+#structure-gates .sg-info {text-align:right}
+#structure-gates :is(.sg-info b,[data-gate-active]) {display:block;font-weight:600;color:var(--ink);white-space:nowrap}
+#structure-gates [data-gate-serial][aria-pressed=true] {border-color:var(--gold);background:var(--gold-bg)}
+#structure-gates [aria-pressed=true] .sg-number {background:var(--gold);color:var(--gold-ink)}
+#structure-gates [aria-pressed=true] .sg-name b {color:var(--gold)}
+#structure-gates .sg-empty {padding:24px 0;text-align:center}
+#structure-gates .sg-detail {
+  grid-template-rows:auto auto auto auto 3.1em;
+  padding-top:12px;
+  border-top:1px solid var(--line);
+}
+#structure-gates [data-gate-coords] {color:var(--text);user-select:text}
+#structure-gates [data-gate-parts] {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+#structure-gates [data-gate-part] {
+  padding:5px 0;
+  border-radius:5px;
+  background:var(--field);
+  color:var(--muted);
+  text-align:center;
+  font-size:11px;
+}
+#structure-gates [data-gate-part] b {display:block;font-size:14px}
+#structure-gates [data-state=present] {color:var(--green);background:var(--green-bg)}
+#structure-gates [data-state=missing] {color:var(--gold);background:var(--gold-bg)}
+#structure-gates :is([data-gate-note],[data-gate-receipt],[data-gate-status]) {user-select:text}
+#structure-gates [data-gate-receipt] {flex:none;padding:6px 10px;border-radius:6px;background:var(--field);max-height:68px}
+#structure-gates .sg-actions {flex:none;border-top:1px solid var(--line);padding-top:10px;font-size:13px}
+#structure-gates [data-gate-status] {margin-right:auto;max-height:3.1em}
+#structure-gates [data-gate-countdown] {white-space:nowrap}
+#structure-gates .sg-actions .btn {min-width:108px;height:36px;font-size:13px}
+#structure-gates .sg-actions :is([data-gate-preview],[data-gate-cancel]) {width:144px}
+#structure-gates [data-tone=ok] {color:var(--green);background:var(--green-bg)}
+#structure-gates [data-tone=warn] {color:var(--gold)}
+#structure-gates [data-tone=error] {color:var(--red)}
+@media (max-height:740px), (max-width:1150px) {
+  .dialog:has(> #structure-gates) {padding:10px 14px 12px}
+  .dialog:has(> #structure-gates) > .dialog-head {margin-bottom:7px}
+  #structure-gates, #structure-gates :is(.sg-map,.sg-side,.sg-detail,.sg-tools) {gap:6px}
+  #structure-gates .sg-body {gap:12px}
+  #structure-gates .sg-side {padding-left:10px}
+  #structure-gates .sg-key {gap:10px}
+  #structure-gates [data-gate-serial] {padding:6px 8px}
+  #structure-gates :is(.sg-actions,.sg-detail) {padding-top:7px}
+}
+@media (max-width:930px) {
+  #structure-gates .sg-body {grid-template-columns:minmax(0,1fr) 265px}
+  #structure-gates .sg-tools, #structure-gates .sg-key {flex-wrap:wrap}
+  #structure-gates [data-gate-size] {display:none}
+}

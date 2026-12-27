@@ -1,0 +1,12 @@
+[package]
+name = "ctw-game"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+# Extra local regression samples are not part of the source distribution.
+historical-fixtures = []
+
+[dependencies]
+memchr = "2"
+ctw-memory = { path = "../ctw-memory" }

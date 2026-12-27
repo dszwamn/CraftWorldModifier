@@ -12,14 +12,14 @@ body:
     id: modifier-version
     attributes:
       label: 修改器版本
-      placeholder: 例如 v1.0.0
+      placeholder: 例如 v2.0.0
     validations:
       required: true
   - type: input
     id: game-version
     attributes:
       label: 游戏版本与来源
-      placeholder: 例如 Steam 1.11.009
+      placeholder: 例如 Steam 27594712，仅启动问题可填“尚未进入游戏”
     validations:
       required: true
   - type: textarea
@@ -34,7 +34,7 @@ body:
     id: steps
     attributes:
       label: 复现步骤
-      description: 从打开游戏、进入存档、连接修改器开始，按顺序写出每一步。
+      description: 请按顺序填写操作步骤。若无法启动，请附 Windows 版本、WebView2 的提示文字和错误码。
     validations:
       required: true
   - type: textarea
@@ -47,13 +47,13 @@ body:
     id: evidence
     attributes:
       label: 操作记录、截图或崩溃报告文件名
-      description: 可粘贴相关日志；不要提交完整存档或敏感信息。
+      description: 可粘贴相关日志。不要提交完整存档或敏感信息。
   - type: checkboxes
     id: safety
     attributes:
       label: 使用前检查
       options:
-        - label: 我已备份存档，并确认问题发生时使用的是副本或可恢复存档。
+        - label: 若涉及存档修改，我已备份存档或使用独立副本。
           required: true
         - label: 我确认提交内容不含 Token、完整存档或个人隐私。
           required: true

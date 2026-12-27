@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/ctw-structure", "crates/ctw-memory", "crates/ctw-game"]
+resolver = "2"

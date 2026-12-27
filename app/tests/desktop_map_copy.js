@@ -1,0 +1,243 @@
+// Opt-in Windows integration test using real read-only disk maps and IPC.
+// The Rust harness routes all exports and settings to a temporary directory.
+(() => {
+  'use strict';
+  if (window!==window.top) return;
+  let stage='startup';
+  const result={ok:false,checks:0};
+  const find=id=>document.querySelector('#'+id);
+  const el=k=>find('mc-'+k);
+  const check=(ok,error)=>{if(!ok) throw Error(error);result.checks++;};
+  const wait=async ready=>{
+    const started=performance.now();
+    while(!ready()) {
+      if (performance.now()-started>18000)
+        throw Error('timeout '+(el('status')?.textContent||find('saved-hint')?.textContent||''));
+      await new Promise(done=>setTimeout(done,65));
+    }
+  };
+  const change=(node,value,event='change')=>{
+    node.value=String(value);
+    node.dispatchEvent(new Event(event,{bubbles:true}));
+  };
+  async function run(){
+    await wait(()=>window.__TAURI__?.core?.invoke && window.CTWLive);
+    const invoke=window.__TAURI__.core.invoke;
+    window.navigate('saves','maps');
+    await window.CTWLive.refresh();
+    const catalog=await invoke('get_save_manager_catalog');
+    await wait(()=>find('saved-slot')?.options.length===catalog.slots.length);
+    check(find('saved-edit').disabled,'editor must require a read');
+    stage='select world';
+    let sample;
+    for(const [index,row] of catalog.slots.entries()) {
+      const f=row.files.find(f=>/^game1\.sav$/i.test(f.name));
+      if (!f) continue;
+      const {profile,slot}=row;
+      const map=await invoke('get_offline_save_map',{profile,slot,file:f.name,size:f.size,modified_ms:f.modified_ms});
+      if (map.ok && map.version===1) {sample={map,index}; break;}
+    }
+    check(!!sample,'need an installed V1 map');
+    const {map,index}=sample, {width:w,height:h}=map;
+    change(find('saved-slot'),index);
+    change(find('saved-file'),map.file);
+    find('saved-load').click();
+    await wait(()=>!find('saved-edit').disabled);
+    check(find('saved-stamp').textContent.includes(map.sha256.slice(0,12)),'unexpected source');
+    const orig=find('saved-canvas').toDataURL();
+    find('saved-edit').click();
+    await wait(()=>el('pan'));
+    check(el('pan').getAttribute('aria-pressed')==='true','initial tool');
+    check(el('add').disabled && el('draft').disabled && el('save').disabled,'initial export');
+    check(!el('confirm').getBoundingClientRect().width,'confirm hidden');
+    check(el('canvas').clientWidth>450 && el('canvas').clientHeight>240,'canvas size');
+    check(find('map-copy').scrollHeight<=find('map-copy').clientHeight+1,'editor scroll');
+    stage='select one cell';
+    const common=new Set(map.materials.filter(m=>m.front+m.inner>1).map(m=>m.id));
+    const i=map.tiles.findIndex(([f])=>common.has(f)), x=i%w, y=Math.floor(i/w);
+    const [a,b]=map.tiles[i];
+    for (const [k,n] of Object.entries({left:x,right:x,top:y,bottom:y})) change(el(k),n,'input');
+    change(el('filter'),a); change(el('target'),65535);
+    check(!el('add').disabled && el('range').textContent.includes('1 × 1'),'one cell');
+    el('add').click();
+    await wait(()=>!el('save').disabled);
+    check(el('totals').textContent.includes('净变化 1 格') && el('totals').textContent.includes('前景 1 · 内层 0'),'front only');
+    check(el('history').children.length===1,'first stroke');
+    stage='undo and redo';
+    el('undo').click();
+    await wait(()=>!el('redo').disabled);
+    check(el('save').disabled && el('draft').disabled,'revoke empty review');
+    el('redo').click();
+    await wait(()=>!el('save').disabled);
+    check(el('redo').disabled && !el('undo').disabled,'redo result');
+    el('original').click();
+    check(el('original').getAttribute('aria-pressed')==='true','compare original');
+    el('copy').click();
+    check(el('original').getAttribute('aria-pressed')==='false','compare copy');
+    stage='water and fog';
+    change(el('layer'),'water');
+    check(!el('target').value && el('target').options.length===8 && el('add').disabled,'water codes');
+    const wet=map.environment.water[i];
+    change(el('target'),wet===159?0:159);
+    el('add').click();
+    await wait(()=>el('history').children.length===2 && !el('save').disabled);
+    check(el('totals').textContent.includes('水位 1') && el('totals').textContent.includes('净变化 1 格'),'same cell in two layers');
+    change(el('layer'),'explored');
+    check(el('target').options.length===3 && !el('target').value,'exploration codes');
+    change(el('target'),1-map.environment.explored[i]);
+    el('add').click();
+    await wait(()=>el('history').children.length===3 && !el('save').disabled);
+    check(el('totals').textContent.includes('水位 1 · 探索 1') && el('totals').textContent.includes('净变化 1 格'),'three layers');
+    for(const n of [2,1]){
+      el('undo').click();
+      await wait(()=>el('history').children.length===n && !el('save').disabled);
+    }
+    check(el('totals').textContent.includes('水位 0 · 探索 0'),'environment undo');
+    stage='full map filter';
+    el('all').click();
+    check(+el('right').value===w-1 && +el('bottom').value===h-1,'full map');
+    change(el('layer'),'inner');
+    change(el('filter'),65535);
+    change(el('target'),a);
+    el('add').click();
+    await wait(()=>el('history').children.length===2 && !el('draft').disabled);
+    const count=map.tiles.filter(tile=>tile[1]===65535).length;
+    check(el('totals').textContent.replaceAll(',','').includes('内层 '+count),'inner count');
+    el('draft').click();
+    await wait(()=>el('status').textContent.includes('草稿已保存'));
+    check(el('status').textContent.endsWith('map-project.json'),'draft location');
+    stage='reimport';
+    const source={profile:map.profile,slot:map.slot,file:map.file,size:map.size,modified_ms:map.modified_ms,sha256:map.sha256};
+    const steps=[{layer:'front',left:x,top:y,right:x,bottom:y,filter:{only:a},target:65535}];
+    const preview=await invoke('preview_save_map_copy',{source,steps});
+    const upload=project=>{
+      const transfer=new DataTransfer();
+      transfer.items.add(new File([JSON.stringify(project)],'map-project.json',{type:'application/json'}));
+      el('file').files=transfer.files;
+      el('file').dispatchEvent(new Event('change',{bubbles:true}));
+    };
+    upload({...preview.project,source_sha256:'0'.repeat(64)});
+    await wait(()=>el('status').textContent.includes('不匹配'));
+    check(el('history').children.length===2,'invalid draft must preserve history');
+    upload(preview.project);
+    await wait(()=>el('status').textContent.includes('草稿已载入'));
+    check(el('history').children.length===1 && el('redo').disabled,'replacement history');
+    check(el('layer').value==='front' && +el('left').value===x && +el('top').value===y,'restored step');
+    stage='whole grid';
+    const clearSteps=['front','inner'].map(layer=>({layer,left:0,top:0,right:w-1,bottom:h-1,filter:'any',target:65535}));
+    const empty=await invoke('preview_save_map_copy',{source,steps:clearSteps});
+    check(empty.ok&&empty.project.retained_unused_ids.length===map.materials.length,'dictionary retained');
+    check(empty.objects.verified&&empty.objects.records>0,'original objects preserved');
+    const skipped=await invoke('preview_save_map_copy',{source,steps:clearSteps.map(s=>({...s,filter:{skip_fixed:null}}))});
+    check(skipped.ok&&skipped.objects.verified&&skipped.objects.touched_cells===0&&
+      skipped.objects.records===empty.objects.records&&skipped.objects.fixed.length>0,'skip mask and re-read');
+    result.anchors=skipped.objects.fixed.length;
+    upload(skipped.project);
+    await wait(()=>el('history').children.length===2&&!el('skip').disabled);
+    check(el('skip').checked&&el('status').textContent.includes('固定对象格的材质未变')&&el('history').innerText.includes('避开对象'),'import protected layers');
+    el('undo').click();await wait(()=>el('history').children.length===1&&!el('redo').disabled);
+    change(el('filter'),65535);change(el('target'),a);el('add').click();
+    await wait(()=>el('history').children.length===2&&!el('save').disabled);
+    check(el('history').lastElementChild.innerText.includes('避开对象'),'protected fill from UI');
+    el('undo').click();await wait(()=>el('history').children.length===1&&!el('redo').disabled);
+    upload(preview.project);await wait(()=>!el('skip').checked&&!el('skip').disabled);
+    upload({...empty.project,retained_unused_ids:[]});
+    await wait(()=>el('status').textContent.includes('重算结果不一致'));
+    check(el('history').children.length===1,'no stale draft applied');
+    upload(empty.project);
+    await wait(()=>el('status').textContent.includes('用量归零'));
+    check(el('save').textContent==='导出等长副本…'&&!el('save').disabled,'bound export warning');
+    el('undo').click();
+    await wait(()=>el('history').children.length===1&&!el('redo').disabled);
+    el('redo').click();
+    await wait(()=>el('history').children.length===2&&!el('save').disabled);
+    el('save').click();
+    check(el('status').textContent.includes('需原档复核') && !el('confirm').hidden&&!el('keep').checked,'explicit warning');
+    el('confirm').click();
+    await wait(()=>el('status').textContent.includes('副本和草稿已导出'));
+    check(el('status').textContent.endsWith(map.file),'whole grid export');
+    result.empty=empty.project.candidate_sha256;
+    upload(preview.project);
+    await wait(()=>el('status').textContent.includes('草稿已载入'));
+    check(el('save').textContent==='导出副本…','regular export restored');
+    stage='export one cell';
+    el('save').click();
+    check(el('save').hidden && !el('confirm').hidden && el('add').disabled,'confirmation');
+    check(!el('keep').checked&&!el('keep').disabled&&el('keep').getClientRects().length===1,'original is opt-in');
+    el('keep').click();
+    el('cancel').click();
+    check(el('confirm').hidden && !el('save').disabled,'cancel');
+    el('save').click();
+    check(!el('keep').checked,'cancel clears original preference');
+    el('keep').click();
+    el('confirm').click();
+    await wait(()=>el('status').textContent.includes('副本和草稿已导出'));
+    check(el('status').textContent.endsWith(map.file)&&el('status').textContent.includes('已保留原档'),'export location');
+    document.querySelector('.dialog-head [data-action="close-dialog"]').click();
+    check(!find('map-copy') && find('saved-canvas').toDataURL()===orig,'original viewer');
+    check((await invoke('get_offline_save_map',source)).sha256===map.sha256,'source changed');
+    stage='secondary world';
+    for(const [n,row] of catalog.slots.entries()){
+      const meta=row.files.find(f=>/^game2\.sav$/i.test(f.name));
+      if(!meta)continue;
+      const args={profile:row.profile,slot:row.slot,file:meta.name,size:meta.size,modified_ms:meta.modified_ms};
+      const world=await invoke('get_offline_save_map',args);
+      if(!world.ok||world.version!==2)continue;
+      change(find('saved-slot'),n);
+      change(find('saved-file'),world.file);
+      find('saved-load').click();
+      await wait(()=>!find('saved-edit').disabled&&find('saved-stamp').textContent.includes(world.sha256.slice(0,12)));
+      find('saved-edit').click();
+      await wait(()=>el('pan'));
+      check(el('status').textContent.includes('第二世界')&&el('save').disabled,'secondary world indication');
+      const stroke={left:0,top:0,right:0,bottom:0,filter:'any'};
+      const source={...args,sha256:world.sha256};
+      const next=await invoke('preview_save_map_copy',{source,steps:[
+        {...stroke,layer:'explored',target:1-world.environment.explored[0]},
+        {...stroke,layer:'water',target:world.environment.water[0]===159?0:159}]});
+      check(next.ok&&next.project?.cells===1&&next.project?.candidate_sha256,'secondary preview '+JSON.stringify(next.error||next.project?.blocked));
+      const legacy={...next.project,candidate_sha256:null,blocked:'第二世界格式仅支持查看与保存草稿'};
+      upload(legacy);
+      await wait(()=>el('status').textContent.includes('草稿已载入'));
+      check(!el('save').disabled&&el('history').children.length===2,'old draft recomputed');
+      upload({...legacy,cells:2});
+      await wait(()=>el('status').textContent.includes('重算结果不一致'));
+      check(!el('save').disabled&&el('history').children.length===2,'bad counts preserve current preview');
+      upload({...legacy,source_sha256:map.sha256});
+      await wait(()=>el('status').textContent.includes('不匹配'));
+      check(!el('save').disabled&&el('history').children.length===2,'wrong file preserves current preview');
+      el('undo').click();await wait(()=>el('history').children.length===1&&!el('redo').disabled);
+      el('redo').click();await wait(()=>el('history').children.length===2&&!el('save').disabled);
+      el('save').click();
+      check(el('status').textContent.includes('第二世界')&&!el('confirm').hidden,'disclosure before export');
+      el('confirm').click();
+      await wait(()=>el('status').textContent.includes('副本和草稿已导出'));
+      check(el('status').textContent.endsWith(world.file),'secondary export path');
+      document.querySelector('.dialog-head [data-action="close-dialog"]').click();
+      check((await invoke('get_offline_save_map',args)).sha256===world.sha256,'secondary source unchanged');
+      result.secondary={source:world.sha256,copy:next.project.candidate_sha256};
+      break;
+    }
+    stage='reopen retained map';
+    window.navigate('saves');
+    await wait(()=>document.querySelector('[data-retained-project]:enabled'));
+    document.querySelector('[data-retained-project]').click();
+    await wait(()=>find('sp-choose'));
+    find('sp-choose').click();
+    await wait(()=>!find('sp-choose').disabled);
+    check(find('sp-summary').textContent.includes('地图 1 格')&&!find('sp-summary').textContent.includes('库存')&&!find('sp-rehearse').disabled,'map review '+find('sp-status').textContent);
+    find('sp-rehearse').click();
+    await wait(()=>!find('sp-choose').disabled);
+    check(find('sp-status').textContent.includes('逐字节一致'),'map restoration '+find('sp-status').textContent);
+    find('sp-inspect').click();
+    await wait(()=>find('sc-back')||!find('sp-choose').disabled);
+    check(find('sc-back')&&document.querySelectorAll('[data-sc-state="0"]').length===1&&document.querySelectorAll('[data-sc-state]').length===1,'matched map '+find('sp-status').textContent);
+    check((await invoke('get_offline_save_map',source)).sha256===map.sha256,'original unchanged after reopen');
+    check(!window.__CTW_ERRORS?.length,'frontend errors');
+    Object.assign(result,{ok:true,source:map.sha256,copy:preview.project.candidate_sha256,cell:[i,a,b],inner:count});
+  }
+  document.addEventListener('DOMContentLoaded',()=>{
+    run().catch(e=>{result.stage=stage;result.error=String(e.message||e).slice(0,190);})
+      .finally(()=>{document.title='CTW_TEST_RESULT:'+JSON.stringify(result);});
+  },{once:true});
+})();

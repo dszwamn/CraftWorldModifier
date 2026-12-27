@@ -1,0 +1,72 @@
+/* Locks live next to the value whose updates they control. */
+.inline-switches,.resident-locks,.resident-locks>div,.lock-strip.inline-lock,.lock-strip.inline-lock>div{display:flex;align-items:center}
+.inline-switches,.resident-locks{gap:13px}
+.lock-strip.inline-lock{padding:0;gap:0;margin:0;line-height:1.3}
+.lock-strip.inline-lock>div,.resident-locks>div{gap:7px;justify-content:flex-start;font-size:12px;font-weight:500;line-height:1.4;white-space:nowrap;background:none;margin:0;padding:0;border:none;color:var(--sub)}
+.lock-strip.inline-lock>div:has(.on),.resident-locks>div:has(.on){color:var(--gold)}
+.inline-lock .switch,.resident-locks .switch{flex-shrink:0;cursor:pointer}
+.inline-lock .switch:disabled,.resident-locks .switch:disabled{cursor:default}
+.resource-card .panel-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.resource-card .resource-title{gap:8px;white-space:nowrap}
+.resource-card .inline-switches{margin-left:auto}
+.resource-title .btn.xp-advanced{font-size:12px;border:0;color:var(--gold);padding:3px 5px;height:auto;background:none}
+.resource-title .btn.xp-advanced:hover{background:var(--gold-bg)}
+.resource-card.adjust-more{display:block}
+.resource-card.adjust-more .mini-balance{font-size:17px;margin:8px 0 12px;font-variant-numeric:tabular-nums}
+.resource-card.adjust-more .formula{font-size:12px;margin:9px 0 0;line-height:1.55;color:var(--sub)}
+.resource-card.adjust-more .field{margin-bottom:7px}
+.resource-card.adjust-more .card-footer{margin-top:9px}
+.resource-card.adjust-more .input-line{margin:4px 0}
+.speed-row{flex-wrap:wrap;gap:9px}
+.speed-row>.chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.speed-row .inline-switches{margin-left:4px;flex-wrap:wrap}
+.speed-row #speed-preview{font-size:12px;height:30px;margin:0}
+.session-readings .inline-countdown{display:flex;align-items:center;gap:9px}
+.session-readings .inline-countdown>b{margin-left:auto;font-variant-numeric:tabular-nums}
+.session-readings .inline-countdown .inline-lock>div{font-weight:400}
+.session-readings .pan-countdown{position:relative}
+.session-readings .pan-countdown .inline-lock{width:100%}
+.session-readings .pan-countdown .inline-lock>div{justify-content:space-between;width:100%}
+.session-readings .pan-countdown .inline-lock>div>span{font-size:13px;color:var(--text)}
+.session-readings .pan-countdown .inline-lock>div>span:after{content:"锁定";position:absolute;right:39px;color:var(--sub);font-size:12px}
+.session-readings .pan-countdown b{position:absolute;right:72px;pointer-events:none}
+.dialog .xp-quick-form .btn{margin-top:0}
+.dialog .xp-quick-form .mini-balance{font-size:18px;margin:0 0 15px}
+.dialog .xp-quick-form .field{margin-bottom:9px}
+.dialog .xp-quick-form .card-footer{margin-top:16px}
+.dialog .xp-quick-form .input-line{margin-top:5px}
+.dialog .xp-quick-form .formula{font-size:13px;color:var(--sub)}
+.session-readings .pan-countdown b:empty{display:none}
+.session-readings #timer-lock-note,.event-director #timer-lock-note{font-size:12px;color:var(--gold);line-height:1.4;margin-top:4px}
+.resident-locks{gap:14px;flex-shrink:0}
+.creature-toolbar .resident-locks[hidden]{display:none}
+.creature-toolbar .searchbox{min-width:140px}
+.creature-toolbar:has(.resident-locks:not([hidden])){column-gap:14px;row-gap:9px;flex-wrap:wrap}
+.creature-toolbar:has(.resident-locks:not([hidden])) .searchbox{flex:1 1 174px}
+@media (max-width:1260px){
+  .resource-card .panel-head{gap:5px}
+  .resource-card .resource-title{gap:5px}
+  .resource-card .inline-switches,.resident-locks{gap:8px}
+  .lock-strip.inline-lock>div,.resident-locks>div{gap:4px;font-size:12px}
+  .creature-toolbar:has(.resident-locks:not([hidden])){column-gap:8px}
+  .creature-toolbar:has(.resident-locks:not([hidden])) .searchbox{flex-basis:134px}
+}
+.pixel-item.item-art,.item-cell .pixel-item.item-art{display:inline-grid;flex:none;place-items:center;position:relative;padding:2px;cursor:zoom-in;vertical-align:middle}
+.item-art[tabindex]:hover,.item-art[tabindex]:focus-visible{outline:1px solid var(--gold);outline-offset:1px}
+.no-icons .pixel-item.item-art,.no-icons .item-cell .pixel-item.item-art{display:none}
+.item-cell:has(.item-art){min-width:0}
+.item-cell .item-art+div,.item-cell [data-shop-info]{min-width:0;overflow-wrap:anywhere}
+.ingredient-art{display:flex;align-items:center;gap:6px;min-width:0;padding:0 3px;border-bottom:1px solid var(--line)}
+.ingredient-art .pixel-item.item-art{width:29px;height:29px}
+.ingredient-art :is(.recipe-option,.material-option){flex:1 1 auto;min-width:0;border:0}
+.ingredient-art:has(.recipe-option.active){background:var(--gold-bg);border-radius:6px}
+.ingredient-art .recipe-option.active{background:transparent}
+.item-image-dialog{border:1px solid var(--line);border-radius:14px;width:min(338px,90vw);padding:18px 20px 15px;color:var(--text);background:var(--panel);box-shadow:0 18px 76px #0007;margin:auto}
+.item-image-dialog::backdrop{background:#070c14a8;backdrop-filter:blur(3px)}
+.item-image-title{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.item-image-title strong{font-size:17px;overflow-wrap:anywhere}
+.item-image-title button{font-size:22px;width:28px;height:28px;border-radius:6px;flex:none;color:var(--sub);line-height:1}
+.item-image-title button:hover{background:var(--gold-bg);color:var(--gold)}
+.item-image-dialog .large-art{margin:15px 0 12px;background:var(--field);border-radius:9px;display:grid;place-items:center;padding:20px}
+.item-image-dialog .pixel-item.item-art,.item-image-dialog .pixel-item.item-art svg{width:min(224px,64vw,52vh);height:min(224px,64vw,52vh);background:none;cursor:default;border:0;padding:0}
+.item-image-dialog p{font-size:12px;text-align:center;overflow-wrap:anywhere;color:var(--sub);user-select:text;margin:0}

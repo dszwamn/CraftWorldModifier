@@ -1,0 +1,14 @@
+[package]
+name = "ctw-structure"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+# Extra local regression samples are not part of the source distribution.
+historical-fixtures = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+blake2 = "0.10"

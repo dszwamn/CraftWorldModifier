@@ -1,0 +1,34 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "打造世界工具箱",
+  "version": "2.0.0",
+  "identifier": "com.craftworld.modifier",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "打造世界工具箱",
+        "width": 1600,
+        "height": 1000,
+        "minWidth": 1280,
+        "minHeight": 760,
+        "resizable": true,
+        "center": true,
+        "theme": "Dark",
+        "decorations": false,
+        "devtools": false,
+        "transparent": false,
+        "backgroundColor": "#171a1d"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}
