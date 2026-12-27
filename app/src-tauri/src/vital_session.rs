@@ -35,6 +35,8 @@ pub(super) fn roster_key(world: &str, rows: &[Dwarf]) -> Option<String> {
             d.index,
             d.address,
             &d.name,
+            d.hero.map(|v|(v.id,v.serial)),
+            d.max_satiety.to_bits(),
             d.gender,
             d.max_hp.map(f32::to_bits),
         ));
@@ -144,10 +146,10 @@ fn edit(d: &Dwarf, mut fields: Fields, limits: Limits) -> Result<Option<Change>>
     if let Some(n) = fields.sat {
         let old = d
             .satiety
-            .filter(|v| finite(*v, 10.))
+            .filter(|v| finite(*v, d.max_satiety))
             .ok_or("饱食度不可用")?;
-        if !finite(n, 10.) {
-            return Err("饱食度需在 0 至 10 之间".into());
+        if !finite(n, d.max_satiety) {
+            return Err(format!("饱食度需在 0 至 {} 之间",d.max_satiety));
         }
         if old == n {
             fields.sat = None;
@@ -179,9 +181,9 @@ impl Fill {
                 })
             }
             Self::Satiety => {
-                d.satiety.filter(|v| (0. ..=10.).contains(v))?;
+                d.satiety.filter(|v| (0. ..=d.max_satiety).contains(v))?;
                 Some(Fields {
-                    sat: Some(10.),
+                    sat: Some(d.max_satiety),
                     ..Fields::default()
                 })
             }

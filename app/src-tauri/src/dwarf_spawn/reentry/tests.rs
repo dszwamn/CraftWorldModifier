@@ -2,6 +2,8 @@ use super::*;
 
 fn dwarf(address: u32, index: i32) -> Dwarf {
     Dwarf {
+        hero: None,
+        max_satiety: 10.,
         address,
         index,
         name: "托里".into(),

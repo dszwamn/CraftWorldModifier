@@ -56,6 +56,14 @@ fn version(p: &LiveProcess, world: u32, long: bool) -> Result<(RoomInputs, Strin
     ))
 }
 
+// Reuse the same version, world, script and allocator validation for a
+// catalog creature's owned name. This cannot load a room or select a file.
+pub(crate) fn creature_name_scope(p: &LiveProcess, world: u32) -> Result<RoomInputs> {
+    version(p, world, true)
+        .map(|(scope, _)| scope)
+        .map_err(|_| "本局暂时无法核对长名称，请刷新地图后重试".to_string())
+}
+
 pub(super) fn definition(
     p: &LiveProcess,
     d: MapDimensions,

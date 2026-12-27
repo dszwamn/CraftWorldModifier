@@ -12,7 +12,7 @@ body:
     id: modifier-version
     attributes:
       label: 修改器版本
-      placeholder: 例如 v2.0.0
+      placeholder: 例如 v2.1.0
     validations:
       required: true
   - type: input

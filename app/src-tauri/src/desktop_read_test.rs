@@ -37,7 +37,8 @@ fn run_desktop(profile: &tempfile::TempDir, script: &str) -> serde_json::Value {
 }
 
 fn run_desktop_at(profile: &std::path::Path, script: &str) -> serde_json::Value {
-    let script = script.to_owned();
+    // Keep network opt-in for isolated desktop tests, including long-running ones.
+    let script = format!("try {{ localStorage.setItem('ctw.updates.onStartup','0'); }} catch {{}}\n{script}");
     let staged = fixture_hashes();
     let browser_data = profile.join(format!("webview-{}", std::process::id()));
     super::reports::TEST_REPORT_DIR
@@ -3600,5 +3601,107 @@ fn desktop_player_views() {
     let config = super::read_config();
     assert_eq!(config["categories"], serde_json::json!(["临时分类甲"]));
     assert_eq!(config["category_overrides"],serde_json::json!({}));
-    assert_eq!(data["version"], "2.0.0");
+    assert_eq!(data["version"], "2.1.0");
+}
+
+#[test]
+#[ignore = "Read the project's public release using the actual startup timer, in an isolated profile."]
+fn desktop_update_live() {
+    let profile = tempfile::tempdir().unwrap();
+    ISOLATED_SAVES.set(Vec::new()).unwrap();
+    run_desktop(&profile, include_str!("../../tests/desktop_update_live.js"));
+    assert_eq!(std::fs::read(profile.path().join("config/user_data.json")).unwrap(), b"{}");
+}
+
+// Exercise the actual animal picker, with its own nonpersistent WebView.
+#[test]
+#[ignore = "Read-only animal preview on a loaded world. Requires CTW_ANIMAL_CELL"]
+fn desktop_ground_preview(){
+    let info=super::get_creature_list();
+    assert_eq!(info["ok"],true);
+    let pid=info["pid"].as_u64().unwrap();
+    let world=info["world_session"].as_str().unwrap();
+    let cell=std::env::var("CTW_ANIMAL_CELL").expect("explicit test cell");
+    let (x,y)=cell.split_once(',').unwrap();
+    let (x,y)=(x.parse::<i32>().unwrap(),y.parse::<i32>().unwrap());
+    let species="sheep";
+    super::pets::check_direct_pet_entry_for_test();
+    let profile=isolated_profile();
+    let script=include_str!("../../tests/desktop_ground_animal.js").replace(
+        "__GROUND_OPTIONS__",&serde_json::json!({"pid":pid,"world":world,"species":species,
+        "col":x,"row":y}).to_string());
+    let result=run_desktop(&profile,&script);
+    assert_eq!(result["submitted"],false);
+    super::pets::check_direct_pet_entry_for_test();
+}
+#[test]
+#[ignore = "Read-only map and batch preview using the current live world, no creatures generated"]
+fn desktop_creature_batch_preview() {
+    let profile = isolated_profile();
+    let result = run_desktop(&profile, include_str!("../../tests/desktop_creature_batch.js"));
+    assert_eq!(result["submitted"],false);
+    assert_eq!(result["checked"].as_array().unwrap().len(),6);
+}
+
+/// Read-only audit across the current catalog, including profiles that require
+/// wider space or water. This executable never invokes a spawn command.
+#[test]
+#[ignore = "Full catalog validation on a loaded world. No submissions"]
+fn all_creature_previews_read_only() {
+    use super::pets::{animals, PetCell};
+    let info=super::get_creature_list();
+    assert_eq!(info["ok"],true);
+    let pid=info["pid"].as_u64().unwrap() as u32;
+    let token=info["world_session"].as_str().unwrap().to_string();
+    let map=animals::get_ground_animal_map(pid,token.clone());
+    assert_eq!(map["ok"],true,"{}",map["error"]);
+    let cat=map["catalog"].as_array().unwrap();
+    assert_eq!(cat.len(),320);
+    let w=map["width"].as_u64().unwrap() as usize;
+    let room=map["headroom"].as_str().unwrap().as_bytes();
+    let mut passed=Vec::new();
+    let mut blocked=Vec::new();
+    // The live world can rain on exposed cells while this full read-only
+    // sweep runs. Prefer dry, covered cells without weakening any checks.
+    let land=map["terrain"].as_str().unwrap().as_bytes();
+    let mut dry:Vec<_>=land.iter().enumerate().filter(|(_,tile)|**tile==b'+').map(|(i,_)|i).collect();
+    dry.sort_by_key(|&i|{
+        let covered=(1..=(i/w).min(24)).any(|up|land[i-up*w]==b'#');
+        (!covered, std::cmp::Reverse(room[i]))
+    });
+    let pool:Vec<_>=map["water_terrain"].as_str().unwrap().bytes().enumerate()
+        .filter(|(_,tile)|*tile==b'+').map(|(i,_)|i).collect();
+    for kind in cat.iter().filter(|r|r["enabled"]==true){
+        let name=kind["id"].as_str().unwrap();
+        let aquatic=kind["water"]==true;
+        let wide=kind["wide"]==true;
+        let high=kind["height"].as_u64().unwrap() as u8+b'0';
+        let required=if kind["single_only"]==true {1}else{3};
+        let mut picked:Vec<PetCell>=vec![];
+        let specific=kind["area"].is_array();
+        let mask=kind["habitat"].as_str().unwrap_or_default();
+        let zones:Vec<usize>=if specific {
+            map["sites"][mask].as_str().unwrap().bytes().enumerate().filter(|(_,c)|*c==b'+').map(|(i,_)|i).collect()
+        }else{vec![]};
+        for &index in if specific {&zones}else if aquatic {&pool} else {&dry} {
+            if kind["habitat"]=="cave" && map["cave_terrain"].as_str().unwrap().as_bytes()[index]!=b'+' {continue;}
+            if kind["kind"]=="hero" && map["hero_terrain"].as_str().unwrap().as_bytes()[index]!=b'+' {continue;}
+            if !aquatic && !specific && (room[index]<high || wide &&
+                (index%w==0 || index%w+1==w || room[index-1]<high || room[index+1]<high)){continue;}
+            let here=PetCell{col:(index%w)as i32,row:(index/w)as i32};
+            if picked.iter().any(|p|p.col.abs_diff(here.col)<4&&p.row.abs_diff(here.row)<4){continue;}
+            picked.push(here);
+            if picked.len()==required{break;}
+        }
+        if picked.len()<required{blocked.push(format!("{name} · 缺少测试位置"));continue;}
+        let result=animals::preview_ground_animal(name.to_string(),picked[0],pid,token.clone(),Some(picked));
+        if result["ok"]==true&&result["points"].as_array().is_some_and(|list|list.len()==required)
+            && result["species"]==name && result["cross_world"]==kind["cross_world"] {
+            passed.push(name);
+        }else{blocked.push(format!("{name} · {}",result["error"]));}
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    eprintln!("PREFLIGHT_ONLY {}",serde_json::json!({"ok":passed,"blocked":blocked,"submitted":0,"catalog":cat.len()}));
+    assert_eq!(super::get_creature_list()["world_session"],token);
+    assert!(passed.contains(&"sheep")&&passed.contains(&"skeleton")&&passed.contains(&"zombie"));
 }

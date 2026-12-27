@@ -23,7 +23,7 @@ const ITEM_DEFINITION: u32 = 0x10;
 
 #[derive(Clone, Copy)]
 enum Factory {
-    Pet { manager_slot: u32, factory: u32 },
+    Pet { manager_slot: u32, factory: u32, long: Option<RoomInputs>, guest: Option<animals::Guest>, scene_actor: bool },
     Item { world_slot: u32, factory: u32 },
     Portal(PortalInputs),
     Room(RoomInputs),
@@ -41,6 +41,9 @@ pub(super) enum Order<'a> {
         target: Option<PetCell>,
         position: (i32, i32, &'static str),
         refill: Option<&'a replenish::Order>,
+        name: Option<CreatureName>,
+        kind: Option<animals::Species>,
+        guest: Option<animals::Guest>,
     },
     Item(&'a ItemPlacement<'a>),
     Portal(&'a PortalStep<'a>),
@@ -48,6 +51,25 @@ pub(super) enum Order<'a> {
     Ingredients(&'a IngredientStep<'a>),
     Skills(&'a SkillStep<'a>),
     Dismantle(&'a DismantleJob<'a>),
+}
+
+// The scope comes only from the current supported world. No raw name or
+// native argument is ever accepted from a placement request.
+#[derive(Clone, Copy)]
+pub(super) struct CreatureName {
+    kind: animals::Species,
+    scope: RoomInputs,
+}
+
+pub(super) fn creature_argument(
+    kind: animals::Species, x: i32, y: i32, scope: Option<RoomInputs>,
+) -> Result<([u8; 0x100], Option<CreatureName>), String> {
+    if kind.id().len() <= whole::SHORT {
+        return Ok((pack_named_creature(kind.id(), x, y)?, None));
+    }
+    let scope = scope.ok_or("本局未核实长名称支持，未提交生成")?;
+    let value = whole::species_value(scope, kind, x, y)?;
+    Ok((value, Some(CreatureName { kind, scope })))
 }
 
 pub(crate) fn check_item_update(p: &LiveProcess) -> Result<(), String> {
@@ -83,6 +105,9 @@ fn build(
     if matches!(
         action,
         Factory::Item { .. }
+            | Factory::Pet { long: Some(_), .. }
+            | Factory::Pet { guest: Some(_), .. }
+            | Factory::Pet { scene_actor: true, .. }
             | Factory::Portal(_)
             | Factory::Ingredients(_)
             | Factory::Skills(_)
@@ -126,6 +151,9 @@ fn build(
         Factory::Pet {
             manager_slot,
             factory,
+            long,
+            guest,
+            scene_actor,
         } => {
             // The native PetHouse path calls MonstersManager::AddCreature with the
             // same four arguments.  The species is a 24-byte by-value MSVC string.
@@ -134,17 +162,59 @@ fn build(
             code.extend_from_slice(&[0x85, 0xC9, 0x0F, 0x84]);
             let missing_manager = code.len();
             append_u32(&mut code, 0);
-            code.extend_from_slice(&[0x6A, 0x00, 0x6A, 0x01, 0x8D, 0x05]);
+            // Only a validated, missing catalog species can be a guest.
+            // Fail before constructing the name or touching game state if
+            // the selected manager, its world, or its default has changed.
+            if let Some(g) = guest {
+                code.extend_from_slice(&[0x81,0xf9]); // exact MonstersManager
+                append_u32(&mut code, g.manager);
+                code.extend_from_slice(&[0x0f,0x85]);
+                room_failures.push(code.len());
+                append_u32(&mut code,0);
+                code.extend_from_slice(&[0x81,0x79,animals::WORLD_FIELD]);
+                append_u32(&mut code,g.world);
+                code.extend_from_slice(&[0x0f,0x85]);
+                room_failures.push(code.len());
+                append_u32(&mut code,0);
+                code.extend_from_slice(&[0x80,0x79,animals::FAUNA_DEFAULT,0,0x0f,0x85]);
+                room_failures.push(code.len());
+                append_u32(&mut code,0);
+            }
+            let name = if let Some(scope) = long {
+                room_failures.push(checked_world(&mut code, scope.world_slot, data));
+                room_failures.extend(whole::prepare(&mut code, cave, data, scope, whole::NamedArgument::Creature)?);
+                whole::NAME as u32
+            } else {
+                CURRENT_PET_KIND
+            };
+            // changeNameByTemplate is independent of the fauna check.
+            // Preserve the exact requested variant on a guest call.
+            let by_template = u8::from(guest.is_none());
+            // AddCreature's last parameter is an optional GameObject**.
+            // Only the named scene classes use it. Their normal Creature*
+            // return value can be null even on a successful spawn.
+            if scene_actor {
+                code.push(0x68);
+                append_u32(&mut code, data + CURRENT_PET_RESULT);
+            } else {
+                code.extend_from_slice(&[0x6A, 0x00]);
+            }
+            code.extend_from_slice(&[0x6A, by_template, 0x8D, 0x05]);
             append_u32(&mut code, data + CURRENT_DIRECT_PET_COORDS);
             code.extend_from_slice(&[0x50, 0x83, 0xEC, 0x18]);
             for (offset, stack_offset) in [(0, 0u8), (4, 4), (8, 8), (12, 12), (16, 16), (20, 20)] {
                 code.extend_from_slice(&[0xA1]);
-                append_u32(&mut code, data + CURRENT_PET_KIND + offset);
+                append_u32(&mut code, data + name + offset);
                 code.extend_from_slice(&[0x89, 0x44, 0x24, stack_offset]);
             }
             code.extend_from_slice(&[0x8B, 0x0D]);
             append_u32(&mut code, manager_slot);
-
+            // The game must see the same default before and after this
+            // ONE AddCreature, even for a null result or closed toolbox.
+            // Never toggle enableAll from the UI or across a frame boundary.
+            if guest.is_some() {
+                code.extend_from_slice(&[0xC6,0x41,animals::FAUNA_DEFAULT,1]);
+            }
             (missing_manager, Some(factory))
         }
         Factory::Dismantle(job) => {
@@ -180,7 +250,7 @@ fn build(
             // tied to the original world, even if the process did not change.
             let wrong_world = checked_world(&mut code, world_slot, data);
             if let Factory::Room(job) = action {
-                room_failures = whole::prepare(&mut code, cave, data, job)?;
+                room_failures = whole::prepare(&mut code, cave, data, job, whole::NamedArgument::Room)?;
             } else if let Factory::Skills(job) = action {
                 skills::prepare(&mut code, cave, job)?;
             } else if let Factory::Ingredients(job) = action {
@@ -204,6 +274,13 @@ fn build(
         append_u32(&mut code, 0);
         patch_rel32(&mut code, add_call, cave + add_call as u32 + 4, factory)?;
     }
+    if let Factory::Pet { guest:Some(g), .. }=action {
+        // This precedes every result branch. ECX is caller-saved; use
+        // the already checked manager and preserve the returned actor.
+        code.extend_from_slice(&[0xC6,0x05]);
+        append_u32(&mut code,g.manager.checked_add(u32::from(animals::FAUNA_DEFAULT)).ok_or("生物表范围无效")?);
+        code.push(0);
+    }
     // LevelPortal methods return void. Only the game-owned flags read by
     // the activation driver can establish whether a requested change occurred.
     let missing_result = if checked_gate.is_some()
@@ -218,7 +295,9 @@ fn build(
         ) {
         None
     } else {
-        code.extend_from_slice(&[0xA3]);
+        // Consume only the selected receipt. Never reinterpret the fallback
+        // return as a scene object when the out parameter was left empty.
+        code.push(if matches!(action,Factory::Pet{scene_actor:true,..}) {0xA1} else {0xA3});
         append_u32(&mut code, data + CURRENT_PET_RESULT);
         code.extend_from_slice(&[0x85, 0xC0, 0x0F, 0x84]);
         let missing = code.len();
@@ -283,8 +362,14 @@ pub(super) fn submit(
         Order::Pet {
             manager_slot,
             factory,
+            name,
+            guest,
+            kind,
             ..
         } => Factory::Pet {
+            scene_actor: kind.is_some_and(|s|s.scene_actor()),
+            guest: *guest,
+            long: name.map(|n| n.scope),
             manager_slot: *manager_slot,
             factory: *factory,
         },
@@ -340,9 +425,41 @@ pub(super) fn submit(
                 target,
                 position,
                 refill,
+                name,
+                guest,
+                kind,
             } => {
+                if let Some(s)=kind {
+                    if target.is_none() || refill.is_some()
+                        || prefix!=STEAM_27594712_MONSTERS_ADD_CREATURE_PREFIX
+                        || name.is_some_and(|n|n.kind!=s) || guest.is_some_and(|g|g.species!=s)
+                        || creature_argument(s,position.0,position.1,name.map(|n|n.scope))?.0!=payload {
+                        return Err("本次物种、世界或选点已变化，请重新核对".into())
+                    }
+                }else if name.is_some() || guest.is_some(){
+                    return Err("缺少已核对的物种".into())
+                }
+                if let Some(g)=guest {
+                    if manager!=g.manager || target.is_none() || refill.is_some()
+                        || prefix!=STEAM_27594712_MONSTERS_ADD_CREATURE_PREFIX
+                        || name.is_some_and(|n|n.kind!=g.species)
+                        || creature_argument(g.species,position.0,position.1,name.map(|n|n.scope))?.0!=payload {
+                        return Err("生物或本局配置发生变化，请重新核对".into());
+                    }
+                    g.verify(process)?;
+                }
+                if let Some(n) = name {
+                    let d = crate::map_dimensions(process, process.base)?;
+                    let checked = crate::structure_sites::generation::whole::creature_name_scope(process, d.1)?;
+                    if n.scope != checked || refill.is_some() || target.is_none()
+                        || whole::species_value(checked, n.kind, position.0, position.1)? != payload
+                    {
+                        return Err("物种或游戏版本已变化，未提交生成".into());
+                    }
+                }
                 if read_u32(process, manager_slot) != Some(manager)
-                    || resolve_spawn_point(process, target)? != position
+                    || (if let Some(s)=kind.filter(|s|s.needs_site()) {animals::verify_site(process,s,guest,target)?}
+                        else {resolve_creature_position(process, target, position.2 == "pool")?}) != position
                     || process.read_bytes(factory, prefix.len()).ok().as_deref() != Some(prefix)
                 {
                     return Err("世界、出生点或游戏入口已经变化，未提交生成".into());
@@ -424,6 +541,9 @@ pub(super) fn submit(
     let (status, address) =
         finish_current_spawn(process, pending).map_err(SpawnFailure::submitted)?;
 
+    if let Factory::Pet { guest:Some(g), .. }=action {
+        g.verify(process).map_err(|_|SpawnFailure::submitted("无法核实本局生物表已恢复，请核对游戏，已停止后续操作"))?;
+    }
     Ok((status, address))
 }
 
@@ -552,6 +672,9 @@ pub(super) fn build_current_new_pet_cave(
         Factory::Pet {
             manager_slot,
             factory,
+            long: None,
+            guest: None,
+            scene_actor: false,
         },
     )
 }

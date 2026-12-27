@@ -72,6 +72,7 @@ impl RosterPatch {
             .find(|r| r.serial == serial)
             .cloned()
             .ok_or("原档中找不到该居民")?;
+        row.editable()?;
         if !gear.is_empty() {
             super::gear::stage(&mut row, gear)?;
         }
@@ -139,7 +140,9 @@ impl RosterPatch {
             after: raw.len(),
         };
         for (a, b) in before.iter().zip(expected) {
-            if a.serial != b.serial
+            if a.hero != b.hero
+                || (a.hero.is_some() && a != b)
+                || a.serial != b.serial
                 || b.equipment.len() != SLOT_KEYS.len()
                 || a.companions != b.companions
                 || a.equipment

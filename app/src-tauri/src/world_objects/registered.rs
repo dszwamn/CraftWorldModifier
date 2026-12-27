@@ -1,5 +1,6 @@
 //! Steam 27594712 only. The world owns the item entities. The manager
 //! also tracks unrelated objects, so only compare membership of our rows.
+pub(crate) mod encounters;
 use super::{
     anchor_cell, object_id_from, object_vector, read_u32, valid_pointer, DESTROYED_OFFSET,
     NAME_OFFSET, X_OFFSET, Y_OFFSET,
@@ -377,6 +378,7 @@ impl Row {
 
     fn candidate(&self) -> bool {
         crate::special_entities::policy::known(&self.id)
+            || crate::special_entities::recruitment::is_statue(&self.id)
     }
 
     fn removable(&self, dims: crate::MapDimensions) -> bool {
@@ -657,6 +659,69 @@ mod tests {
             p.name(item, id, i == 1);
         }
         p
+    }
+
+    #[test]
+    fn scene_bodies_use_real_transform_local_coordinates_and_current_owners() {
+        for (id, class) in [
+            ("kraken", 0xc656ac),
+            ("scorpio_sphinx", 0xc7c7d8),
+            ("tentacles_weak", 0xc82260),
+            ("ww_boss", 0xc8a978),
+        ] {
+            let mut p = sample();
+            p.set(EGG, BASE + class);
+            p.bytes(EGG + 16, &[0; 24]);
+            p.bytes(EGG + 16, id.as_bytes());
+            p.set(EGG + 0xe4, 60f32.to_bits());
+            p.set(EGG + 0xe8, 70f32.to_bits());
+            p.set(TR + 0x1c, 150f32.to_bits());
+            p.set(TR + 0x20, 90f32.to_bits());
+            let scene = encounters::read(&p, BASE, DIMS).unwrap();
+            assert_eq!(scene.actors.len(), 1, "{id}");
+            let a = &scene.actors[0];
+            assert_eq!(
+                (a.name.as_str(), a.col, a.row, a.serial, a.hp),
+                (id, 2, 1, 100, 60.)
+            );
+            // No fallback to the unused (0,0) cache when local data is inconsistent.
+            p.set(TR + 0x24, 5);
+            assert!(encounters::read(&p, BASE, DIMS).unwrap().actors.is_empty());
+            p.set(TR + 0x24, 2);
+            p.set(TR + 4, CHEST);
+            let bad = encounters::read(&p, BASE, DIMS).unwrap();
+            assert!(!bad.uncertain.is_empty() && bad.actors.is_empty());
+            p.set(TR + 4, EGG);
+            p.set(EGG + 0xe4, f32::NAN.to_bits());
+            assert!(encounters::read(&p, BASE, DIMS).unwrap().actors.is_empty());
+            p.set(EGG + 0xe4, 60f32.to_bits());
+            p.bytes(
+                EGG + 0xf0,
+                if id == "kraken" {
+                    b"scorpio_sphinx"
+                } else {
+                    b"kraken"
+                },
+            );
+            assert!(encounters::read(&p, BASE, DIMS).unwrap().actors.is_empty());
+        }
+    }
+
+    #[test]
+    fn scene_checks_ship_tags_membership_and_build() {
+        let mut p = sample();
+        p.bytes(EGG + 16, b"pirate_ship\0");
+        p.set(EGG + 0x40, 120f32.to_bits());
+        let sites = encounters::sites(&p, DIMS).unwrap();
+        assert!(sites.ship && sites.anchors.contains(&(2, 1)) && sites.anchors.contains(&(1, 1)));
+        p.set(CHEST, BASE + 0xc767cc);
+        p.set(EGG, BASE + 0xc76508);
+        let scene = encounters::read(&p, BASE, DIMS).unwrap();
+        assert!(scene.lighthouse && scene.pirates);
+        p.change = Some((ALL, 0, EGG));
+        assert!(encounters::read(&p, BASE, DIMS).is_err());
+        p.build = None;
+        assert!(encounters::read(&p, BASE, DIMS).is_err() && encounters::sites(&p, DIMS).is_err());
     }
 
     #[test]

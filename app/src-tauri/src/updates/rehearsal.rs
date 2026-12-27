@@ -251,7 +251,11 @@ mod tests {
         assert_eq!(info["package_ready"], false);
         assert_eq!(update_info_for(load())["staged"], Value::Null);
         assert!(apply_staged_update_result(load(), |_| panic!("unexpected install")).is_err());
-        let action = stage_update_with(load(), |_, _| panic!("unexpected fetch"));
+        // An offline rehearsal grants no trusted key to an unrelated custom feed.
+        let mut offline = load().unwrap();
+        offline.config.feed_url = Some("https://offline.invalid/releases".into());
+        assert!(!offline.configured());
+        let action = stage_update_with(Ok(offline), |_, _| panic!("unexpected fetch"));
         assert_eq!(action["ok"], false);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }

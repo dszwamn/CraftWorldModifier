@@ -203,6 +203,8 @@ mod tests {
     }
     fn worker() -> Dwarf {
         Dwarf {
+            hero: None,
+            max_satiety: 10.,
             index: 4,
             address: WORKER,
             name: "样本".into(),

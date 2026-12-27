@@ -1,4 +1,5 @@
 mod current;
+pub(crate) use current::recruitment;
 pub(crate) mod policy;
 pub(crate) use current::{check_lifecycle as check_item_lifecycle,check_room_member, place_room_anchor, request_room_member};
 pub(crate) use current::{placement_ready, placement_status, preflight_copies, ItemPlacement};

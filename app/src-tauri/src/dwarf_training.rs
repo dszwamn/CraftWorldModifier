@@ -1696,6 +1696,8 @@ mod tests {
             .unwrap();
         let before = memory.snapshot();
         let roster = [ctw_game::Dwarf {
+            hero: None,
+            max_satiety: 10.,
             index: row.index,
             address: row.address,
             name: row.name.clone(),
@@ -1797,6 +1799,8 @@ mod tests {
             .collect::<BTreeMap<_, _>>();
         validate_equipment(&target, &catalog).unwrap();
         let roster = [ctw_game::Dwarf {
+            hero: None,
+            max_satiety: 10.,
             index: 0,
             address: row.address,
             name: "样本".to_owned(),
@@ -1832,6 +1836,8 @@ mod tests {
         let source = training_source(&mut memory, 123, 0).unwrap();
         let mut game = ctw_game::Game::new(&mut memory, 0);
         let roster = [ctw_game::Dwarf {
+            hero: None,
+            max_satiety: 10.,
             address: row.address,
             index: 2,
             name: "样本".into(),
@@ -2163,6 +2169,8 @@ mod tests {
         let (mut memory, row) = training_memory();
         let mut game = ctw_game::Game::new(&mut memory, 0);
         let dwarf = ctw_game::Dwarf {
+            hero: None,
+            max_satiety: 10.,
             index: 7,
             address: row.address,
             name: row.name.clone(),
@@ -2205,6 +2213,8 @@ mod tests {
             equipment_after: BTreeMap::from([("helmet".into(), 42)]),
         };
         let dwarf = ctw_game::Dwarf {
+            hero: None,
+            max_satiety: 10.,
             index: 8,
             address: new_address,
             name: row.name.clone(),
@@ -2234,6 +2244,8 @@ mod tests {
             equipment_after: BTreeMap::new(),
         };
         let same = ctw_game::Dwarf {
+            hero: None,
+            max_satiety: 10.,
             index: 7,
             address: 0x10000,
             name: "样本".into(),

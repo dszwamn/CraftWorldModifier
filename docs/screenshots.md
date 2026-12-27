@@ -1,6 +1,6 @@
 # 打造世界修改器 2.0 实机截图
 
-[返回首页](../README.md) · [查看更新报告](CHANGELOG-v2.0.0.md) · [下载 Windows 版](https://github.com/dszwamn/CraftWorldModifier/releases/download/v2.0.0/ctw-app.exe)
+[返回首页](../README.md) · [查看新版更新日志](CHANGELOG-v2.1.0.md) · [下载最新 Windows 版](https://github.com/dszwamn/CraftWorldModifier/releases/latest/download/ctw-app.exe)
 
 以下是打造世界修改器 2.0.0 连接 Steam 单机存档后的完整界面。图中的数量和配方取自当时的世界。截图只演示选择和预览，未执行换装、分解、放置结构或生成红门。
 

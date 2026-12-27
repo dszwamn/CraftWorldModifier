@@ -1,6 +1,7 @@
 //! Steam 27594712. Both placement and projected copies use World::AddItemInstance.
 //! Removal uses the game's pending state and never unlinks an object manually.
 mod placement;
+pub(crate) mod recruitment;
 use super::*;
 use crate::{
     world_objects::{registered_item, registered_serial},
@@ -192,6 +193,9 @@ fn landing(
     x: i32,
     y: i32,
 ) -> Checked<Option<DropPath>> {
+    if recruitment::is_statue(id) {
+        return Ok(None);
+    }
     let Some(spec) = policy::rule(id) else {
         // Other template-only fixtures keep their own layout preflight.
         return drop_path(p, dim, before, x, y);
@@ -300,7 +304,7 @@ fn check_spawn(p: &mut LiveProcess, request: &ItemPlacement<'_>, created: u32) -
         if layers(p, dim, x, y)? != original {
             return Err("放置期间该格图层发生变化，请检查本局地图".into());
         }
-        let sample = world_snapshot(p).and_then(|now| {
+        let sample = request.snapshot(p, dim).and_then(|now| {
             let (o, address, serial) = confirmed_drop(p, dim, before, &now, id, x, y, path)?;
             if address != created || registered_serial(p, p.base, dim.1, address)? != Some(serial) {
                 return Err(SWITCHED.into());

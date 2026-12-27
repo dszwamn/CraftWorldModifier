@@ -284,6 +284,8 @@ mod tests {
     const WORLD: MapDimensions = (15, 19, 230, 100, 1000.0, 2000.0);
     fn worker(index: i32, addr: &str, name: &str) -> DwarfRow {
         DwarfRow {
+            hero: None,
+            max_satiety: 10.,
             index,
             address: addr.into(),
             name: name.into(),

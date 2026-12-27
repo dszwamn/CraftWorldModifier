@@ -75,19 +75,26 @@ fn verify_batch(mem: &mut CopyOfRoster, base: u32, owner: &world_session::World)
     let before = mem.bytes.clone();
     let mut stale = both.clone();
     stale[1].creature_token.push('9');
-    let err = commit_creature_batch(mem, base, owner, &stale, |_| Ok(()));
+    let err = commit_creature_batch(mem, base, owner, &stale, &Default::default(), |_| Ok(()));
     assert_eq!(err["ok"], false, "{err}");
     assert!(mem.writes.is_empty());
     let mut duplicate = both.clone();
     duplicate[1] = duplicate[0].clone();
     assert_eq!(
-        commit_creature_batch(mem, base, owner, &duplicate, |_| Ok(()))["ok"],
+        commit_creature_batch(
+            mem,
+            base,
+            owner,
+            &duplicate,
+            &Default::default(),
+            |_| Ok(())
+        )["ok"],
         false
     );
     assert!(mem.writes.is_empty());
     // The first target and the first copy of the second target must both roll back.
     mem.fail_at = Some(normal.object + 0x194);
-    let failed = commit_creature_batch(mem, base, owner, &both, |_| Ok(()));
+    let failed = commit_creature_batch(mem, base, owner, &both, &Default::default(), |_| Ok(()));
     assert!(mem.fail_at.is_none(), "{failed}");
     assert!(
         failed["ok"] == false && failed["rolled_back"] == true,
@@ -95,7 +102,7 @@ fn verify_batch(mem: &mut CopyOfRoster, base: u32, owner: &world_session::World)
     );
     assert_eq!(mem.bytes, before);
     let count = std::cell::Cell::new(0);
-    let failed = commit_creature_batch(mem, base, owner, &both, |_| {
+    let failed = commit_creature_batch(mem, base, owner, &both, &Default::default(), |_| {
         count.set(count.get() + 1);
         if count.get() == 2 {
             Err("world changed".into())
@@ -109,7 +116,7 @@ fn verify_batch(mem: &mut CopyOfRoster, base: u32, owner: &world_session::World)
     );
     assert_eq!(mem.bytes, before);
     mem.writes.clear();
-    let ok = commit_creature_batch(mem, base, owner, &both, |_| Ok(()));
+    let ok = commit_creature_batch(mem, base, owner, &both, &Default::default(), |_| Ok(()));
     assert!(
         ok["ok"] == true && ok["verified"] == true && ok["zeros"] == 2,
         "{ok}"
@@ -249,4 +256,92 @@ fn loaded_world_copy() {
         (saved, base, owner)
     };
     verify_batch(&mut mem, base, &owner);
+}
+
+/// Exercise supplemental (fish and fortress) entries on a private copy only.
+/// No writes are possible through Capture, and the process is dropped before
+/// the first call to the mutation path.
+#[test]
+#[ignore = "Requires an active world. All changes happen in CopyOfRoster."]
+fn extended_roster_copy_only() {
+    let (mut mem, base, owner, extra, mut picks) = {
+        let mut process = ctw_memory::LiveProcess::attach(super::GAME_EXE).unwrap();
+        let owner =
+            world_session::World::new(process.pid, world_session::source(&mut process).unwrap())
+                .unwrap();
+        let base = process.base;
+        let extra = crate::pets::animals::batch_roster(&mut process).unwrap();
+        let mut capture = Capture {
+            reader: &process,
+            snapshot: Default::default(),
+        };
+        let rows = Game::new(&mut capture, base).scan_creatures().unwrap().0;
+        for t in extra.values() {
+            capture.read(t.hp_addr, 16).unwrap();
+        }
+        let mut picks = extra.values().map(|v| v.pick.clone()).collect::<Vec<_>>();
+        // Mirror a full select-all in 其他, plus any confirmed guests from
+        // the other tab. Only the copy below will receive the writes.
+        picks.extend(
+            rows.iter()
+                .filter(|r| r.editable && r.category == "other")
+                .map(selection),
+        );
+        assert!(picks.len() > extra.len());
+        let saved = capture.snapshot.into_inner();
+        owner.check(&mut process).unwrap();
+        (saved, base, owner, extra, picks)
+    };
+    let report = super::get_creature_list();
+    let shown = report["creatures"].as_array().unwrap();
+    let other = shown.iter().filter(|v| v["category"] == "other").count();
+    let disabled = shown
+        .iter()
+        .filter(|v| v["editable"] != true)
+        .map(|v| v["id"].clone())
+        .collect::<Vec<_>>();
+    let extras = shown
+        .iter()
+        .filter(|v| {
+            v["entry"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("observed-"))
+        })
+        .map(|v| (&v["id"], &v["editable"]))
+        .collect::<Vec<_>>();
+    eprintln!(
+        "ROSTER_ONLY {}",
+        serde_json::json!({"total":shown.len(),"other":other,"disabled":disabled,"extras":extras,"prepared":extra.len(),"copy_selected":picks.len(),"copy_other":picks.iter().filter(|p|p.category=="other").count(),"submitted":0})
+    );
+    assert!(!extra.is_empty());
+    let before = mem.bytes.clone();
+    let mut rejected = picks.clone();
+    rejected[0].creature_token.push('x');
+    let mut duplicate = picks.clone();
+    duplicate.push(picks[0].clone());
+    let mut swapped = picks.clone();
+    swapped[0].category = "pet".into();
+    for invalid in [rejected, duplicate, swapped] {
+        let res = commit_creature_batch(&mut mem, base, &owner, &invalid, &extra, |_| Ok(()));
+        assert_eq!(res["ok"], false);
+        assert_eq!(mem.bytes, before);
+        assert!(mem.writes.is_empty());
+    }
+    picks.reverse();
+    mem.fail_at = Some(extra[&picks.last().unwrap().entry].hp_addr + 4);
+    let failed = commit_creature_batch(&mut mem, base, &owner, &picks, &extra, |_| Ok(()));
+    assert_eq!(failed["ok"], false);
+    assert_eq!(failed["rolled_back"], true);
+    assert!(mem.fail_at.is_none(), "{failed}");
+    assert_eq!(mem.bytes, before);
+    let actual = commit_creature_batch(&mut mem, base, &owner, &picks, &extra, |_| Ok(()));
+    assert_eq!(actual["ok"], true, "{actual}");
+    assert_eq!(actual["zeros"].as_u64(), Some(picks.len() as u64));
+    let g = Game::new(&mut mem, base);
+    for target in extra.values() {
+        assert_eq!(
+            g.read_secure_float(target.hp_addr, 0., 10000., 0.05),
+            Some(0.)
+        );
+    }
 }

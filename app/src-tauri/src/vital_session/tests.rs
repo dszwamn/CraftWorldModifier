@@ -2,6 +2,8 @@ use super::*;
 
 fn dwarf(index: i32, hp: f32, sat: f32) -> Dwarf {
     Dwarf {
+        hero: None,
+        max_satiety: 10.,
         index,
         address: 0x10000 + index as u32 * 0x100,
         name: format!("居民{index}"),
@@ -286,4 +288,149 @@ fn invalid_coordinates_limits_and_empty_inputs_are_rejected() {
     assert_eq!(roster_key(WORLD, &altered), k);
     altered[0].max_hp = Some(12.);
     assert_ne!(roster_key(WORLD, &altered), k);
+}
+
+#[test]
+#[ignore = "read-only resident identity, health and satiety plan; no writes"]
+fn hero_vital_plan_read_only() {
+    let mut p = LiveProcess::attach(crate::GAME_EXE).unwrap();
+    let base = p.base;
+    let dims = crate::map_dimensions(&mut p, base).unwrap();
+    let image = p.image_path();
+    let ui = crate::read_dwarves_from(&mut p);
+    assert!(ui.ok && ui.skipped == 0);
+    let world = ui.world_session.as_ref().unwrap();
+    let rows = Game::new(&mut p, base)
+        .read_dwarves(image.as_deref())
+        .unwrap();
+    let key = roster_key(world, &rows);
+    println!(
+        "ROSTER_ONLY total={} keys={} ui={} names={} blank={}",
+        rows.len(),
+        key.is_some(),
+        ui.roster_key.is_some(),
+        ui.dwarves.iter().filter(|r| r.name_key.is_some()).count(),
+        rows.iter().filter(|r| r.name.is_empty()).count()
+    );
+    assert!(key.is_some() && key == ui.roster_key);
+    for mode in [Fill::Health, Fill::Satiety] {
+        let plan = Plan::build(&rows, (dims.4, dims.5), &Request::All(mode)).unwrap();
+        println!(
+            "ALL_ONLY targets={} actual_changes={} unavailable={:?}",
+            plan.total,
+            plan.changes.len(),
+            plan.skipped
+        );
+        assert_eq!(plan.total, rows.len());
+        assert!(plan.skipped.is_empty());
+    }
+    for d in &rows {
+        let Some(hero) = d.hero else { continue };
+        let row = &ui.dwarves[d.index as usize];
+        let skills = crate::read_dwarf_skills(row.address.clone());
+        let gear = crate::read_dwarf_equipment(row.address.clone());
+        let pack = crate::get_dwarf_backpack(row.index);
+        let individual = Plan::build(
+            &rows,
+            (dims.4, dims.5),
+            &Request::One(
+                d.index,
+                Fields::from_options(None, None, d.max_hp, Some(d.max_satiety)),
+            ),
+        )
+        .unwrap();
+        println!("READ_HERO {} #{} {} name_key={} hp={:?}/{:?} food={:?}/{} skills={:?} gear={:?} pack={} single={} submissions=0",
+          hero.id,hero.serial,d.name,row.name_key.is_some(),d.hp,d.max_hp,d.satiety,d.max_satiety,
+          skills["skills"].as_array().map(Vec::len),gear["slots"].as_array().map(Vec::len),pack["ok"],individual.total);
+        for r in [&skills, &gear, &pack] {
+            assert_eq!(r["ok"], true, "{}", r["error"]);
+            assert_eq!(r["native_name"], d.name);
+            assert_eq!(r["address"], row.address);
+        }
+        assert!(
+            row.name_key.is_some() && d.hp.is_some() && d.max_hp.is_some() && d.satiety.is_some()
+        );
+    }
+    assert_eq!(
+        crate::world_session::source(&mut p).as_deref(),
+        Some(world.as_str())
+    );
+}
+
+#[test]
+fn recruited_hero_and_twelve_residents_restore_together_and_separately() {
+    let mut rows: Vec<_> = (0..13)
+        .map(|i| dwarf(i, 3. + (i % 5) as f32, 1.25))
+        .collect();
+    let person = &mut rows[12];
+    person.hero = Some(ctw_game::hero::Hero {
+        id: "hero_barry",
+        title: "天才发明家：矮迪生",
+        serial: 286381,
+    });
+    person.name = person.hero.unwrap().title.to_string();
+    person.max_hp = Some(70.);
+    person.hp = Some(70.);
+    person.satiety = Some(8.);
+    let mut without_name = rows.clone();
+    without_name[12].name.clear();
+    assert_eq!(roster_key(WORLD, &without_name), None);
+    let key = roster_key(WORLD, &rows).unwrap();
+    let mut io = Mock {
+        rows: rows.clone(),
+        ..Default::default()
+    };
+    let healed = perform(&mut io, Request::All(Fill::Health)).unwrap();
+    assert_eq!(healed.total, 13);
+    assert_eq!(healed.changes.len(), 12);
+    assert!(healed.skipped.is_empty());
+    assert_eq!(io.rows[12].hp, Some(70.));
+    assert!(io.rows.iter().all(|d| d.max_hp == d.hp));
+    let fed = perform(&mut io, Request::All(Fill::Satiety)).unwrap();
+    assert_eq!(fed.changes.len(), 13);
+    assert!(fed.skipped.is_empty());
+    assert!(io.rows.iter().all(|d| d.satiety == Some(10.)));
+    let edited = perform(
+        &mut io,
+        Request::One(12, Fields::from_options(None, None, Some(50.), Some(9.))),
+    )
+    .unwrap();
+    assert_eq!(edited.changes.len(), 1);
+    assert_eq!(io.rows[12].hp, Some(50.));
+    assert_eq!(io.rows[12].satiety, Some(9.));
+    for plan in [edited, fed, healed] {
+        perform(
+            &mut io,
+            Request::Replay(plan.changes.iter().map(Change::reversed).collect()),
+        )
+        .unwrap();
+    }
+    assert_eq!(io.rows, rows);
+    io.rows[12].hero.as_mut().unwrap().serial += 1;
+    assert_ne!(roster_key(WORLD, &io.rows), Some(key));
+}
+
+#[test]
+fn full_satiety_means_the_individual_limit() {
+    let mut rows = vec![dwarf(0, 8., 3.), dwarf(1, 8., 14.)];
+    rows[1].max_satiety = 20.;
+    let mut io = Mock {
+        rows,
+        ..Default::default()
+    };
+    assert!(perform(
+        &mut io,
+        Request::One(0, Fields::from_options(None, None, None, Some(11.)))
+    )
+    .is_err());
+    assert!(perform(
+        &mut io,
+        Request::One(1, Fields::from_options(None, None, None, Some(21.)))
+    )
+    .is_err());
+    assert!(io.writes.is_empty());
+    let filled = perform(&mut io, Request::All(Fill::Satiety)).unwrap();
+    assert_eq!(filled.changes.len(), 2);
+    assert_eq!(io.rows[0].satiety, Some(10.));
+    assert_eq!(io.rows[1].satiety, Some(20.));
 }

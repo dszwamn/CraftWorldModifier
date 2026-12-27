@@ -303,7 +303,7 @@
   }
   async function run(){
     await wait(()=>window.CTWLive&&window.navigate,'app not ready');
-    check(window.__CTW_LIVE_VERSION==='2.0.0','wrong front-end version '+window.__CTW_LIVE_VERSION);
+    check(window.__CTW_LIVE_VERSION==='2.1.0','wrong front-end version '+window.__CTW_LIVE_VERSION);
     const invoke=window.__TAURI__.core.invoke;
     if(!q('#world-preview'))window.navigate('overview');
     await wait(()=>q('#world-preview')?.lastMap&&q('#ov-map-state')?.textContent==='本局地图','automatic overview');

@@ -13,6 +13,9 @@ use std::{
 };
 
 pub(crate) fn name(row: &Resident) -> String {
+    if let Some(role)=row.hero{
+        return format!("{} · 英雄",crate::pets::animals::hero_title(role).unwrap_or(role));
+    }
     if !row.custom_name.is_empty() {
         return row.custom_name.clone();
     }
@@ -46,7 +49,7 @@ pub(crate) fn field_label<'a>(kind: &str, key: &'a str) -> &'a str {
 // Agreement on all four keys is necessary for a comparison. It does not
 // establish a stable game identity or authorize transferring a plan.
 pub(crate) fn same_keys(a: &Resident, b: &Resident) -> bool {
-    a.serial == b.serial
+    a.serial == b.serial && a.hero == b.hero
         && a.female == b.female
         && a.name_index == b.name_index
         && a.custom_name == b.custom_name
@@ -95,7 +98,7 @@ fn list(source: &Source, data: &[u8]) -> Result<Value> {
         rows.push(
             json!({"serial":row.serial,"name":name(&row),"gender":if row.female{"女"}else{"男"},
             "col":row.col,"row":row.row,"skills":skills,"equipment":gear,"carried":carried,
-            "capacity":catalog.status(&row),"name_key":key(source,row.serial)?}),
+            "hero":row.hero,"capacity":catalog.status(&row),"name_key":key(source,row.serial)?}),
         );
     }
     Ok(

@@ -154,6 +154,7 @@ pub fn body_copy(data: &[u8], targets: &BTreeMap<u32, Targets>) -> Result<Vec<u8
     let mut count = 0;
     for row in &mut people {
         if let Some(target) = targets.get(&row.serial) {
+            row.editable()?;
             let cond = row.body.apply(&mut out, *target)?;
             let [col, row_index] = cell(cond.x, cond.y);
             row.col = col as usize;

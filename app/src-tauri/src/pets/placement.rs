@@ -120,7 +120,30 @@ impl PetCell {
         (1..w - 1).contains(&self.col) && (1..h - 1).contains(&self.row)
     }
 
-    pub(super) fn validate(
+    /// A water animal needs an explored pool, not a solid ocean border or one puddle.
+    pub(super) fn validate_pool(
+        self,
+        memory: &impl MemorySource,
+        dims: MapDimensions,
+    ) -> Result<(), String> {
+        let (data, _, width, height, _, _) = dims;
+        if !self.interior(width, height) {
+            return Err("水域落点超出可操作范围".into());
+        }
+        let stride = width as u32;
+        let i = (self.row * width + self.col) as u32;
+        let deep = |index| -> Result<bool, String> {
+            let t = Tile::live(memory, data, index)?;
+            Ok(t.explored && t.empty() && matches!(t.water, 143 | 159))
+        };
+        if deep(i)? && (deep(i - 1)? || deep(i + 1)? || deep(i - stride)? || deep(i + stride)?) {
+            Ok(())
+        } else {
+            Err("落点需要连续且有足够水深的水域".into())
+        }
+    }
+
+    pub(crate) fn validate(
         self,
         memory: &impl MemorySource,
         dims: MapDimensions,

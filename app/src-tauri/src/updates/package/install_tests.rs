@@ -370,3 +370,44 @@ fn staging_and_install_leave_unrelated_files_in_shared_directories() {
     assert_eq!(fs::read(extra).unwrap(), SETTINGS);
     assert!(!state_path(&trial.source).unwrap().exists());
 }
+
+#[test]
+#[ignore = "Reads locally prepared release artifacts and stages only in a new temporary directory. Never launches."]
+fn verify_local_release_with_included_key() {
+    let input = PathBuf::from(
+        std::env::var_os("CTW_TEST_SIGNED_RELEASE").expect("Set CTW_TEST_SIGNED_RELEASE"),
+    );
+    let profile = tempfile::tempdir().unwrap();
+    let source = source::load_from(Some(profile.path().join("update_source.json"))).unwrap();
+    assert!(source.builtin());
+    let raw = fs::read(input.join(source.manifest_name())).unwrap();
+    let def: Value = serde_json::from_slice(&raw).unwrap();
+    let tag = format!("v{}", def["version"].as_str().unwrap());
+    assert_eq!(tag, format!("v{}", env!("CARGO_PKG_VERSION")));
+    let assets=[source.package_name(),source.manifest_name(),source.signature_name()].map(|name|{
+        let path=input.join(name);
+        json!({"name":name,"size":fs::metadata(path).unwrap().len(),"browser_download_url":super::super::feed::asset_url(&tag,name)})
+    });
+    let release = json!({"tag_name":tag,"assets":assets});
+    let prior = Version::new(2, 0, 0);
+    let staged = stage_with_reader(&source, &release, &prior, |address, limit, _| {
+        let asset = address.rsplit('/').next().unwrap();
+        assert!([
+            source.package_name(),
+            source.manifest_name(),
+            source.signature_name()
+        ]
+        .contains(&asset));
+        read_limited(&input.join(asset), limit)
+    })
+    .unwrap();
+    assert_eq!(staged["package_ready"], true);
+    let verified = validate_staged(&source, &prior).unwrap();
+    assert_eq!(verified.state.sha256, def["sha256"]);
+    assert_eq!(
+        digest(&fs::read(input.join("CraftWorldModifier.exe")).unwrap()),
+        verified.state.sha256
+    );
+    assert!(validate_staged(&source, &Version::parse(version()).unwrap()).is_err());
+    println!("Verified signed package {}, {} bytes, compatible EXE identical. No replay of installed version.",tag,verified.state.bytes);
+}

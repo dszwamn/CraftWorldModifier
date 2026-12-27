@@ -4,6 +4,20 @@
 use super::{after_auxiliary_grid, save_map, world_records, BTreeSet, Cursor, Result};
 use serde::Serialize;
 
+/// Only the original Heroes DLC worker variants. A transformed wolf is not
+/// a second resident. The item keys follow the installed game spellings.
+pub const HERO_STATUES: &[(&str, &str)] = &[
+    ("hero_barry", "hero_barry_statue"),
+    ("hero_dragon_mage", "hero_dragon_mage_statue"),
+    ("hero_frog", "hero_frog_statue"),
+    ("hero_girl_nature", "hero_girl_nature_statue"),
+    ("hero_magni", "hero_magni_statue"),
+    ("hero_monkey_king", "monkey_king_statue"),
+    ("hero_priestess", "hero_priestess_statue"),
+    ("hero_scientist", "hero_scientist_satue"),
+    ("hero_skjall", "hero_werewolf_statue"),
+];
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Skill {
     pub id: String,
@@ -25,6 +39,8 @@ impl PartialEq for Skill {
 #[derive(Clone, Debug, Serialize)]
 pub struct Resident {
     pub serial: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hero: Option<&'static str>,
     pub female: bool,
     pub name_index: u32,
     pub custom_name: String,
@@ -49,9 +65,19 @@ const SLOT_KEYS: [&str; 8] = [
 
 /// Private byte spans are relative to one file. Compare decoded contents,
 /// including companion values that are deliberately absent from JSON.
+impl Resident {
+    pub(super) fn editable(&self) -> Result<()> {
+        if self.hero.is_some() {
+            return Err("英雄有独立的招募和专属装备记录，仅支持查看");
+        }
+        Ok(())
+    }
+}
+
 impl PartialEq for Resident {
     fn eq(&self, y: &Self) -> bool {
         self.serial == y.serial
+            && self.hero == y.hero
             && self.female == y.female
             && self.name_index == y.name_index
             && self.custom_name == y.custom_name
@@ -222,6 +248,7 @@ struct Location {
 fn location(
     c: &mut Cursor<'_>,
     worker: &[u8],
+    is_hero: bool,
     w: usize,
     h: usize,
     links: &mut Vec<usize>,
@@ -239,7 +266,11 @@ fn location(
         .filter_map(|(i, s)| (s == worker).then_some(from + i));
     let action = typed.next().ok_or("居民缺少行动记录")?;
     let transform = typed.next().ok_or("居民缺少位置记录")?;
-    if action < from + 18 || transform < action + worker.len() + 12 || typed.next().is_some() {
+    if action < from + 18
+        || transform < action + worker.len() + 12
+        || (is_hero && typed.next().is_none())
+        || typed.next().is_some()
+    {
         return Err("居民记录含有歧义的类型标记");
     }
     let mut next = Cursor {
@@ -259,10 +290,12 @@ fn location(
     if next.take(2)? != [0, 0] {
         return Err("居民位置标志不匹配");
     }
-    let n = next.count(2)?;
-    if n == 0
+    let required = if is_hero { 2 } else { 1 };
+    let n = next.count(required + 1)?;
+    if n < required
         || next.name(false, false)? != "dwarf"
-        || (n == 2 && next.name(false, false)? != "burning")
+        || (is_hero && next.take(worker.len())? != worker)
+        || (n > required && next.name(false, false)? != "burning")
     {
         return Err("居民类别标记不匹配");
     }
@@ -310,7 +343,9 @@ fn location(
         }
         next.pos = link;
     }
-    if !kinds.contains("LycanthropyBehaviour")
+    // Normal workers have LycanthropyBehaviour. Hero workers identify
+    // themselves with a second exact transform tag and may have no links.
+    if (!is_hero && !kinds.contains("LycanthropyBehaviour"))
         || next.take(3)? != [1, 1, 0]
         || next.number()? != 41
         || next.number()? as usize != end
@@ -337,9 +372,15 @@ fn location(
 
 fn resident(c: &mut Cursor<'_>, w: usize, h: usize, links: &mut Vec<usize>) -> Result<Resident> {
     let at = c.pos;
-    let female = match c.name(false, false)? {
+    let kind = c.name(false, false)?;
+    let hero = HERO_STATUES
+        .iter()
+        .find(|&&(role, _)| role == kind)
+        .map(|pair| pair.0);
+    let female = match kind {
         "worker" => false,
         "worker_female" => true,
+        _ if hero.is_some() => matches!(kind, "hero_girl_nature" | "hero_priestess"),
         _ => return Err("不支持的存档居民类型"),
     };
     let ty = &c.data[at..c.pos];
@@ -366,7 +407,13 @@ fn resident(c: &mut Cursor<'_>, w: usize, h: usize, links: &mut Vec<usize>) -> R
     c.take(4)?;
     let custom_name = custom_name(c)?;
     let name_index = c.number()?;
-    if name_index >= 4096 || c.number()? != 0 {
+    let named = hero.is_some_and(|role| role == custom_name && name_index == u32::MAX);
+    if (if hero.is_some() {
+        !named
+    } else {
+        name_index >= 4096
+    }) || c.number()? != 0
+    {
         return Err("居民姓名编号无效");
     }
     c.take(21)?;
@@ -381,9 +428,10 @@ fn resident(c: &mut Cursor<'_>, w: usize, h: usize, links: &mut Vec<usize>) -> R
         col,
         row,
         body,
-    } = location(c, ty, w, h, links)?;
+    } = location(c, ty, hero.is_some(), w, h, links)?;
     Ok(Resident {
         serial,
+        hero,
         female,
         name_index,
         custom_name,
@@ -451,6 +499,7 @@ pub fn skill_copy(data: &[u8], serial: u32, changes: &[(&str, f32, f32)]) -> Res
         .iter_mut()
         .find(|r| r.serial == serial)
         .ok_or("找不到所选存档居民")?;
+    selected.editable()?;
     let mut seen = BTreeSet::new();
     let mut offsets = Vec::new();
     for &(id, before, after) in changes {

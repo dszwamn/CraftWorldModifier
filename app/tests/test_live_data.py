@@ -60,7 +60,7 @@ def fixtures():
             "pandora_events": True, "tech_trees": 6,
         },
         "get_update_info": {
-            "ok": True, "current_version": "2.0.0", "package_ready": False,
+            "ok": True, "current_version": "2.1.0", "package_ready": False,
             "message": "自动安装需要独立发布并签名的 Rust 更新包。",
         },
         "check_for_update": {
@@ -518,6 +518,7 @@ def fixtures():
 
 
 INIT = """
+try { localStorage.setItem("ctw.updates.onStartup", "0"); } catch {}
 window.__F = FIXTURE;
 window.__defer = {};
 window.__pending = {};
@@ -4256,7 +4257,7 @@ def run(output, *, non_map=False):
             check("打开更新页只读本地签名配置，不自动联网",
                   page.evaluate("__calls.filter(n=>['get_update_info','check_for_update'].includes(n))")==["get_update_info"]
                   and not page.locator('[data-update-trial]').count()
-                  and "下载和安装暂不可用" in page.locator("#update-package-status").inner_text()
+                  and "尚未配置可信公钥" in page.locator("#update-package-status").inner_text()
                   and page.locator('[data-v2="stage-update"]').is_disabled()
                   and page.locator('[data-v2="apply-staged-update"]').is_disabled())
             page.locator('[data-v2="check-update"]').click()
@@ -4264,7 +4265,7 @@ def run(output, *, non_map=False):
             check("手动检查先读当前版本，再查参考发布，未配置签名仍不允许应用",
                   page.evaluate("__calls.filter(n=>['get_update_info','check_for_update'].includes(n))")
                   ==["get_update_info","check_for_update"]
-                  and "当前版本 v2.0.0" in page.locator("#main").inner_text()
+                  and "当前版本 v2.1.0" in page.locator("#main").inner_text()
                   and page.locator('[data-v2="stage-update"]').is_disabled()
                   and page.locator('[data-v2="apply-staged-update"]').is_disabled())
             quick_locks = dict(ok=True, pid=789, locked=[])

@@ -189,6 +189,8 @@
   const isCreaturePage = () => state.page === 'creatures' && !state.v2View;
   const isItemPage = () => state.page === 'items' && !state.v2View && state.itemTab === '库存';
   const dwarves = () => resources.dwarves.value?.dwarves || [];
+  const foodLimit = d => number(d?.max_satiety)&&d.max_satiety>0&&d.max_satiety<=100 ? d.max_satiety : 10;
+  const dwarfRole = d => d.hero?.id ? '英雄 · '+(d.gender||'—')+' · #'+d.hero.serial : d.gender||'—';
   const trayActive = () => state.page === 'items' && state.v2View === 'dismantle';
   const inventory = () => resources.items.value?.items || [];
   const dwarfKey = d => d.address;
@@ -473,7 +475,7 @@
     return (resources.creatures.value?.creatures || []).filter(row => row.category === categoryForTab()
       && (!mapView.filter || (hasCreatureCell(row) && mapView.area &&
         row.col>=mapView.area.left && row.col<=mapView.area.right && row.row>=mapView.area.top && row.row<=mapView.area.bottom))
-      && [row.name,row.id,row.entry,row.serial,creatureLocation(row)].join(' ').toLowerCase().includes(query));
+      && [row.name,row.id,row.species_name,row.species_id,row.entry,row.serial,'#'+row.serial,creatureLocation(row)].join(' ').toLowerCase().includes(query));
   }
   function creatureRowsLive() {
     if (state.creatureTab !== '矮人') {
@@ -489,15 +491,15 @@
         const active = creatureKey(row) === focusedCreature;
         const checked = creatureChecks.has(creatureKey(row));
         return `<tr class="row ${active ? 'selected' : ''}" data-creature-entry="${escape(row.entry)}" tabindex="0" aria-selected="${active}">
-          <td><input type="checkbox" data-creature-entry-check="${escape(row.entry)}" ${canSelectCreature(row)?'':'disabled title="位置或生命值尚未确认"'} ${checked ? 'checked' : ''} aria-label="选择${escape(row.name)}"></td>
-          <td><div class="item-cell"><div><b>${escape(row.name)}</b><small>${escape(row.id)}</small></div></div></td>
+          <td><input type="checkbox" data-creature-entry-check="${escape(row.entry)}" ${canSelectCreature(row)?'':'disabled title="本局未确认位置、身份或生命值，仅可查看"'} ${checked ? 'checked' : ''} aria-label="选择${escape(row.species_name||row.name)}"></td>
+          <td><div class="item-cell"><div><b>${escape(row.species_name||row.name)}</b><small>${escape(row.species_id||row.id)}</small></div></div></td>
           <td>${fixed(row.hp)}</td><td>${escape(state.creatureTab)}</td>
           <td class="mono" title="条目 ${escape(row.entry)}">${creatureLocation(row)}</td></tr>`;
       }).join('');
     }
     const rows = dwarves().map((d, i) => ({ d, i })).filter(({ d }) => {
       if (!inMapArea(d)) return false;
-      if (![d.name, d.native_name, d.gender, d.address].join(' ').toLowerCase()
+      if (![d.name, d.native_name, d.gender, d.address, d.hero?.id, d.hero?.serial, d.hero?.title, d.hero?'英雄':''].join(' ').toLowerCase()
         .includes(dwarfSearch.toLowerCase())) return false;
       // 状态筛选：只用真实读到的 hp / max_hp / satiety。
       // 读不到的值不归入任何筛选项，避免把「未知」当成「健康」。
@@ -521,14 +523,14 @@
         : null;
       const hpBar = ratio === null ? '' :
         `<div class="progress ${ratio > 0.5 ? 'green' : ''}"><i style="width:${ratio * 100}%"></i></div>`;
-      const satiety = number(d.satiety) ? `<div class="progress"><i style="width:${Math.max(0, Math.min(100, d.satiety * 10))}%"></i></div>` : '';
+      const satiety = number(d.satiety) ? `<div class="progress"><i style="width:${Math.max(0, Math.min(100, d.satiety * 100 / foodLimit(d)))}%"></i></div>` : '';
       const stateText = ratio === null ? '—' : (ratio > 0.5 ? '工作中' : '需要休息');
       const stateColor = ratio === null ? '' : (ratio > 0.5 ? 'var(--green)' : 'var(--gold)');
       return `<tr class="row ${active ? 'selected' : ''}" data-dwarf="${i}" tabindex="0" aria-selected="${active}">
         <td><input type="checkbox" data-creature-check ${dwarfChecks.has(dwarfKey(d)) ? 'checked' : ''} aria-label="选择${escape(d.name)}"></td>
-        <td><div class="item-cell">${dwarfAvatar(i)}<div><b>${escape(d.name || '未命名')}</b><small style="font-family:inherit">${escape(aliasOf(d)&&d.native_name?'原名 '+d.native_name:d.gender||'—')}</small></div></div></td>
+        <td><div class="item-cell">${dwarfAvatar(i)}<div><b>${escape(d.name || '未命名')}</b><small style="font-family:inherit">${escape(aliasOf(d)&&d.native_name?'原名 '+d.native_name:dwarfRole(d))}</small></div></div></td>
         <td><div class="bar-stat">${fixed(d.hp)} / ${fixed(d.max_hp)}${hpBar}</div></td>
-        <td><div class="bar-stat">${fixed(d.satiety)} / 10${satiety}</div></td>
+        <td><div class="bar-stat">${fixed(d.satiety)} / ${foodLimit(d)}${satiety}</div></td>
         <td><span class="tiny-state"${stateColor ? ` style="color:${stateColor}"` : ''}>${stateText}</span></td></tr>`;
     }).join('');
   }
@@ -546,13 +548,13 @@
       const row = visibleCreatures().find(item => creatureKey(item) === focusedCreature);
       if (!row) return '<div class="empty-state">请选择列表中的生物</div>';
       return `<div class="inspector-header"><span class="inspector-label">${escape(state.creatureTab)}档案</span></div>
-        <h2>${escape(row.name)}</h2>
-        <div class="detail-key"><span>生物 ID</span><b>${escape(row.id)}</b></div>
+        <h2>${escape(row.species_name||row.name)}</h2>
+        <div class="detail-key"><span>生物 ID</span><b>${escape(row.species_id||row.id)}</b></div>
         <div class="detail-key"><span>生命值</span><b>${fixed(row.hp)}</b></div>
         <div class="detail-key"><span>地图格</span><b>${creatureLocation(row)}</b></div>
         ${row.serial ? '<div class="detail-key"><span>个体编号</span><b>#'+escape(row.serial)+'</b></div>':''}
         ${hasCreatureCell(row)?'<button type="button" class="btn" data-locate-creature>'+icon('map')+' 地图定位</button>':''}
-        ${row.editable===false?'<p class="help">位置或生命值尚未确认，已从批量操作中排除。</p>':''}
+        ${row.observation_only?'<p class="help">可在地图定位。此类生物暂不支持生命编辑。</p>':row.editable===false?'<p class="help">位置或生命值尚未确认，已从批量操作中排除。</p>':''}
         <p class="help">仅处理当前列表中勾选的生物。筛选时自动移除不在结果中的勾选。</p>`;
     }
     const d = state.creatureTab === '矮人' && selected(selectedDwarf, dwarves(), dwarfKey);
@@ -563,12 +565,12 @@
       return `<div class="worker-read">
         <div class="dwarf-title">${dwarfAvatar(state.creature)}
           <div><h2 title="${escape(d.name)}">${escape(d.name || '未命名')}</h2>
-          <small>${escape(d.gender)} · ${fixed(d.x)}, ${fixed(d.y)}${workerCount}</small></div>
+          <small>${escape(dwarfRole(d))} · ${fixed(d.x)}, ${fixed(d.y)}${workerCount}</small></div>
           <button class="textbtn" data-action="locate-dwarf">地图定位 ${icon('target')}</button>
         </div>
         <div class="health-cards">
           <div><small>生命值</small><b class="green">${fixed(d.hp)} / ${fixed(d.max_hp)}</b></div>
-          <div><small>饱食度</small><b>${fixed(d.satiety)} / 10</b></div>
+          <div><small>饱食度</small><b>${fixed(d.satiety)} / ${foodLimit(d)}</b></div>
         </div>
         <div class="detail-section">
           <div class="row-between"><h3>能力与技能</h3>
@@ -591,10 +593,10 @@
     // 不删区块，也不编数值。
     return `<div class="inspector-header"><span class="inspector-label">矮人档案</span>
         <button class="textbtn" data-action="locate-dwarf">地图定位 ${icon('target')}</button></div>
-      <div class="dwarf-title">${dwarfAvatar(state.creature)}<div><h2>${escape(d.name || '未命名')}</h2><small>${escape(d.gender)}${workerCount}</small></div></div>
+      <div class="dwarf-title">${dwarfAvatar(state.creature)}<div><h2>${escape(d.name || '未命名')}</h2><small>${escape(dwarfRole(d))}${workerCount}</small></div></div>
       <div class="health-cards">
         <div><small>生命值</small><b class="green">${fixed(d.hp)} / ${fixed(d.max_hp)}</b><button class="textbtn" data-action="heal-one">恢复满血</button></div>
-        <div><small>饱食度</small><b>${fixed(d.satiety)} / 10</b><button class="textbtn" data-action="feed-one">喂饱</button></div>
+        <div><small>饱食度</small><b>${fixed(d.satiety)} / ${foodLimit(d)}</b><button class="textbtn" data-action="feed-one">喂饱</button></div>
       </div>
       <div class="detail-section"><div class="row-between"><h3>能力与技能</h3>
         <button class="textbtn" data-personal-slots="${escape(d.address)}" ${vitalSource()&&window.CTWPersonalSkills?'':'disabled'}>编辑技能槽 ${icon('chevronRight')}</button></div>
@@ -828,6 +830,7 @@
     reconcile();
     if (isCreaturePage()) {
       const spawn=document.querySelector('#main [data-action="spawn-dwarf"]');
+      showCreatureSpawnAction(spawn);
       const catalog=document.querySelector('#main [data-dwarf-catalog]');
       if (spawn && catalog) {
         spawn.hidden=!!connection.read_only_build || !connection.connected;
@@ -870,7 +873,10 @@
           if (!all) {
             foot.textContent = resources.creatures.error || entry?.creatures_error ? '读取失败' : '等待读取';
           } else {
-            foot.textContent = `显示 ${visibleCreatures().length} / ${all.filter(row => row.category === wanted).length} 个${state.creatureTab}` +
+            const visible=visibleCreatures();
+            const unavailable=visible.filter(row=>!canSelectCreature(row)).length;
+            foot.textContent = `显示 ${visible.length} / ${all.filter(row => row.category === wanted).length} 个${state.creatureTab}` +
+              (unavailable?' · '+unavailable+' 项仅查看':'')+
               (entry.unclassified_count ? ` · 另有 ${entry.unclassified_count} 个未分类对象` : '');
           }
         }
@@ -880,6 +886,12 @@
       const all = document.querySelector('[data-creature-checkall]');
       const visible = [...document.querySelectorAll('[data-creature-check],[data-creature-entry-check]:enabled')];
       if (all) {
+        if(categoryForTab()){
+          all.disabled=visible.length===0;
+          all.title='选择可核实的生物，共 '+visible.length+' 个';
+        }else{
+          all.disabled=false;all.removeAttribute('title');
+        }
         all.checked = !!visible.length && visible.every(input => input.checked);
         all.indeterminate = visible.some(input => input.checked) && !all.checked;
       }
@@ -7208,7 +7220,8 @@
   }, true);
 
   const currentPetGenerationBuild = () => Number(connection.build ?? connection.read_only_build) === 27594712;
-  const petName = id => LIVE_PET_TYPES.find(([key])=>key===id)?.[1] || (id && id!=='unknown'?id:'类型未知');
+  const companionTitles=new Map([['mana_basilisk_pet','法力青蛙人'],['mana_catowl_pet','法力猫头鹰'],['mana_elf_mods','法力精灵']]);
+  const petName = id => LIVE_PET_TYPES.find(([key])=>key===id)?.[1] || companionTitles.get(id) || (id && id!=='unknown'?id:'类型未知');
   const petCell = row => Number.isInteger(row.map_col) && Number.isInteger(row.map_row)
     ? {col:row.map_col,row:row.map_row} : null;
   const petCoordinates = row => {
@@ -7745,6 +7758,10 @@
       select.dataset.liveOptions = '1';
       select.innerHTML = LIVE_PET_TYPES.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
     }
+    if(select&&petTypeKnown(petView.pendingKind)){
+      select.value=petView.pendingKind;
+      petView.pendingKind=null;
+    }
     paintPetRefill(data);
     for (const row of panel.querySelectorAll('.toggle-row')) {
       const button=row.querySelector('.switch');
@@ -7868,9 +7885,11 @@
           structureCatalog=data.rows;
           structureCatalogError='';
         }
+        if(source==='creature-ship'&&!structureCatalog.some(r=>r.file==='pirate_ship.map'))
+          throw Error('当前游戏未加载海盗船结构。');
         const initialCell=source==='list'?structureAnchor()||state.mapCell:cell;
         await window.CTWStructurePlacer({...common,mapPalette,catalog:structureCatalog,
-          filename:source==='list'?structureSelectedFile:null,
+          filename:source==='creature-ship'?'pirate_ship.map':source==='list'?structureSelectedFile:null,
           initialCell:validCell(world,initialCell)?{col:initialCell.col,row:initialCell.row}:null,
           locate:site=>current()&&locatePlacedStructure(site,resources.map.value)});
       }else{
@@ -11240,7 +11259,7 @@
     }
   }
 
-  async function requestDwarfSpawnDialog(button) {
+  async function requestDwarfSpawnDialog(button,gender=null) {
     if(connection.read_only_build || !connection.connected || spawnBusy || !button || button.disabled) return;
     const version=epoch;
     button.disabled=true;
@@ -11250,7 +11269,13 @@
       if(!result?.ok || result.catalog_only || result.generation_supported===false)
         throw Error(result?.error||'当前世界未就绪，请刷新居民列表');
       if(result.pid!=null && result.pid!==connection.pid) throw Error('游戏已切换，请刷新居民列表');
-      if(!connection.read_only_build) showDwarfSpawnDialog(result);
+      if(!connection.read_only_build){
+        showDwarfSpawnDialog(result);
+        const field=document.getElementById('dwarf-spawn-gender');
+        if(field&&(gender==='female'||gender==='male')){
+          field.value=gender;refreshDwarfSpawnNames();
+        }
+      }
     } catch(error) {
       if(version===epoch) toast('读取矮人生成选项失败，'+(error?.message||error));
     } finally {
@@ -12271,6 +12296,7 @@
       (result?.idx == null || result.idx === dwarf.index) &&
       (result?.gender == null || result.gender === dwarf.gender) &&
       (result?.address == null || String(result.address).toLowerCase() === dwarf.address.toLowerCase()) &&
+      result?.hero?.id===dwarf.hero?.id && result?.hero?.serial===dwarf.hero?.serial &&
       (result?.native_name == null || result.native_name === (dwarf.native_name ?? dwarf.name));
   }
   function readPack(result, dwarf) {
@@ -12445,7 +12471,7 @@
   }
 
   function workerIdentity(row) {
-    return row && JSON.stringify([row.index,row.address,row.native_name ?? row.name,row.gender,row.name_key]);
+    return row && JSON.stringify([row.index,row.address,row.native_name ?? row.name,row.gender,row.name_key,row.hero?.id,row.hero?.serial]);
   }
   function updateDwarfRoster(previous,next) {
     const workers=new Map((next || []).map(row=>[dwarfKey(row),workerIdentity(row)]));
@@ -12465,99 +12491,9 @@
       }
     }
   }
-  let updateInfo = {message:'正在核对本地版本…'}, updateCheck = null, updateBusy = false;
-  let updateOperationBusy=false, updateOperationMessage='', updateRestarting=false;
-  function updateActions(){
-    const info=updateInfo, check=updateCheck, local=info?.staged;
-    const trusted=info?.ok===true && info?.trust?.configured===true && !!info.current_version &&
-      !!info.channel && !!info.target;
-    const canApply=trusted && info.package_ready===true && local?.verified===true &&
-      !!local.version && /^[a-f0-9]{64}$/.test(local.sha256||'') &&
-      local.channel===info.channel && local.target===info.target && Number.isSafeInteger(local.bytes) && local.bytes>0;
-    const canStage=trusted && check?.ok===true && check?.available===true && check.package_ready===true &&
-      check.trust?.configured===true && check.channel===info.channel && check.target===info.target &&
-      check.current_version===info.current_version && !!check.latest_version &&
-      (!canApply || local.version!==check.latest_version);
-    return {trusted,canApply,canStage,busy:updateInfoLoading||updateBusy||updateOperationBusy||updateRestarting};
-  }
-  function paintUpdates() {
-    if (state.page !== 'tools' || state.v2View !== 'updates') return;
-    const status = document.getElementById('update-status');
-    const panel = status?.closest('section');
-    if (!panel) return;
-    if(!panel.dataset.infoRead){
-      panel.dataset.infoRead='yes';
-      if(!updateInfoLoading&&!updateOperationBusy&&!updateBusy)loadUpdateInfo();
-    }
-    const heading = panel.querySelector('h2');
-    const version = updateInfo?.current_version ? '当前版本 v' + updateInfo.current_version : '当前版本';
-    if (heading && heading.textContent !== version) heading.textContent = version;
-    const help = panel.querySelector('p.help');
-    const actions=updateActions();
-    text('#update-build','构建 '+(window.__CTW_LIVE_VERSION||'—'));
-    text('#update-channel',actions.trusted?(updateInfo.channel+' · '+updateInfo.target):'仅查看发布信息');
-    text('#update-trust',actions.trusted?'已配置信任来源':'未配置签名渠道');
-    const message=updateInfoLoading?'正在核对本地版本和已下载的更新…':
-      !updateInfo?.ok?updateInfo?.message||'未能读取更新配置。':
-      actions.trusted?'已配置更新来源。检查更新后可以下载并校验新版本。':'可以查看发布说明，当前版本尚未配置签名安装渠道。';
-    if (help && help.textContent !== message) help.textContent = message;
-    const statusText=updateBusy?'正在检查更新…':updateCheck?.error?'检查失败 · '+updateCheck.error:
-      updateCheck?.reference_release?.tag?(actions.canStage?'有新版本 ':actions.trusted&&updateCheck.reference_is_newer===false?
-      '已是最新版本 · ':'参考发布 ')+updateCheck.reference_release.tag:
-      updateCheck?.ok===false?'检查失败，请稍后重试':'尚未联网检查';
-    if (status.textContent !== statusText) status.textContent = statusText;
-    const button = panel.querySelector('[data-v2="check-update"]');
-    if (button) button.disabled=actions.busy;
-    const config=panel.querySelector('[data-v2="configure-update-source"]');
-    if(config)config.disabled=actions.busy;
-    const notes = updateCheck?.reference_release?.notes;
-    let details = panel.querySelector('[data-release-notes]');
-    if (!details && notes) {
-      details = document.createElement('details');
-      details.setAttribute('data-release-notes', '');
-      details.innerHTML = '<summary>发布说明</summary><div style="white-space:pre-wrap;max-height:320px;overflow:auto"></div>';
-      panel.appendChild(details);
-    }
-    if (details) {
-      details.hidden = !notes;
-      if (details.lastElementChild.textContent !== (notes || '')) details.lastElementChild.textContent = notes || '';
-    }
-    const installation = panel.nextElementSibling;
-    if (installation) {
-      const packageText = updateOperationBusy?'正在处理更新包…':updateOperationMessage ||
-        (actions.canApply?'已核对 v'+updateInfo.staged.version+' 的签名和文件内容，可以应用已暂存更新。':
-          actions.canStage?'找到 v'+updateCheck.latest_version+'，可以下载并核对签名。':
-          updateInfo?.staged_error || (!actions.trusted?'尚无可信的安装来源，下载和安装暂不可用。':
-          updateCheck?.message || '请检查更新，查找可暂存的版本。'));
-      if (!installation.querySelector('[data-update-installation]')) return;
-      const packageStatus = installation.querySelector('#update-package-status');
-      if (packageStatus && packageStatus.textContent !== packageText) packageStatus.textContent = packageText;
-      const stage=installation.querySelector('[data-v2="stage-update"]');
-      const apply=installation.querySelector('[data-v2="apply-staged-update"]');
-      if(stage)stage.disabled=actions.busy||!actions.canStage;
-      if(apply)apply.disabled=actions.busy||!actions.canApply;
-    }
-  }
-
-  let updateInfoLoading = false;
-  function loadUpdateInfo(after) {
-    if (updateInfo?.current_version) {
-      after?.();
-      return;
-    }
-    if (updateInfoLoading) return;
-    updateInfoLoading = true;
-    paintUpdates();
-    Promise.resolve().then(()=>invoke('get_update_info')).then(result => {
-      updateInfo = result?.ok ? result : {message: result?.error || '更新渠道读取失败'};
-    }).catch(error => {
-      updateInfo = {message: String(error?.message || error)};
-    }).finally(() => {
-      updateInfoLoading = false;
-      paintUpdates();
-      after?.();
-    });
-  }
+  // Separate from the game write queue. Updating metadata must never block edits or navigation.
+  const updater = window.CTWUpdateCenter.create({invoke:rawInvoke,dialog,escape,toast});
+  function paintUpdates(){updater.paint();}
 
   window.addEventListener('click', event => {
     const button = event.target.closest('[data-tool-view]');
@@ -12566,129 +12502,6 @@
     event.stopImmediatePropagation();
     navigate('tools', button.dataset.toolView || '');
   }, true);
-
-  window.addEventListener('click', event => {
-    const configure = event.target.closest('[data-v2="configure-update-source"]');
-    if (configure) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if(updateActions().busy)return;
-      const open = () => {
-        if(state.page!=='tools'||state.v2View!=='updates')return;
-        const trust = updateInfo?.trust || {};
-        dialog('配置可信更新源',
-          '<p class="help">只保存本地可信配置。公钥必须是发布方提供的 Ed25519 公钥，不能填写私钥。</p>' +
-          '<label class="field"><span>更新源地址</span><input id="update-source-feed" type="url" value="' +
-          escape(updateInfo?.feed_url || '') + '" placeholder="https://..." /></label>' +
-          '<label class="field" style="margin-top:10px"><span>Ed25519 公钥（64 个十六进制字符）</span><input id="update-source-key" spellcheck="false" autocomplete="off" placeholder="64 位十六进制公钥" /></label>' +
-          '<p class="help" style="margin-top:10px">配置路径：' + escape(trust.config_path || '应用数据目录/update_source.json') + '</p>' +
-          '<button class="btn primary full" data-update-source-save="1">保存可信配置</button>');
-      };
-      loadUpdateInfo(open);
-      return;
-    }
-    const save = event.target.closest('[data-update-source-save]');
-    if (save) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      const feed = document.getElementById('update-source-feed')?.value.trim();
-      const key = document.getElementById('update-source-key')?.value.trim();
-      if (!key || !/^[0-9a-fA-F]{64}$/.test(key)) {
-        toast('请输入 64 个十六进制字符的 Ed25519 公钥');
-        return;
-      }
-      if(save.disabled||updateActions().busy)return;
-      updateOperationBusy=true;
-      paintUpdates();
-      save.disabled = true;
-      invoke('save_update_source_config', {
-        feed_url: feed || null,
-        public_key_hex: key,
-        manifest_asset: null,
-        signature_asset: null,
-        package_asset: null,
-      }).then(result => {
-        if (!result?.ok) throw new Error(result?.error || '更新配置保存失败');
-        updateInfo = {ok:true, ...result, message:result.message};
-        updateCheck=null;
-        updateOperationMessage='';
-        document.getElementById('overlay-root').innerHTML = '';
-        toast(result.message || '可信更新配置已保存');
-        paintUpdates();
-      }).catch(error => {
-        save.disabled = false;
-        reportIpc('save_update_source_config', error);
-      }).finally(()=>{updateOperationBusy=false;paintUpdates();});
-      return;
-    }
-    if (!event.target.closest('[data-v2="check-update"]')) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    if(updateActions().busy)return;
-    const run = () => {
-      if(state.page!=='tools'||state.v2View!=='updates')return;
-      updateOperationMessage='';
-      updateBusy = true;
-      paintUpdates();
-      invoke('check_for_update').then(result => { updateCheck = result; })
-        .catch(error => { updateCheck = {error: String(error?.message || error)}; })
-        .finally(() => { updateBusy = false; paintUpdates(); });
-    };
-    loadUpdateInfo(run);
-  }, true);
-
-  async function runUpdateOperation(install,receipt){
-    const actions=updateActions();
-    if(actions.busy || !(install?actions.canApply:actions.canStage))return;
-    if(install && (receipt?.version!==updateInfo.staged.version || receipt.sha256!==updateInfo.staged.sha256))return;
-    updateOperationBusy=true;
-    updateOperationMessage='';
-    paintUpdates();
-    try{
-      if(install){
-        const r=await invoke('apply_staged_update',{expected_version:receipt.version,expected_sha256:receipt.sha256});
-        if(!r?.ok || !r.installing || !r.restarting)throw new Error(r?.error||'未确认更新助手已启动');
-        updateRestarting=true;
-        updateOperationMessage=r.message||'更新助手已启动，正在准备重启工具。';
-      }else{
-        const {latest_version:version,channel,target}=updateCheck;
-        const r=await invoke('stage_update',{expected_version:version,channel,target});
-        if(!r?.ok || !r.staged || !r.package_ready || r.version!==version ||
-           r.channel!==channel || r.target!==target)throw new Error(r?.error||'更新包暂存未确认');
-        // A stage receipt alone does not prove the local package is still usable.
-        updateInfo=await invoke('get_update_info');
-        if(!updateActions().canApply || updateInfo.staged.version!==version ||
-           updateInfo.staged.sha256!==r.sha256 || updateInfo.staged.bytes!==r.bytes)
-          throw new Error(updateInfo?.staged_error||'暂存包与核对结果不符，请重新检查');
-        updateOperationMessage='已核对并暂存 v'+version+'，可应用已暂存更新。';
-      }
-    }catch(error){
-      updateOperationMessage='操作失败 '+String(error?.message||error);
-      updateInfo={message:'请重新检查本地暂存状态'};
-      updateCheck=null;
-    }finally{
-      updateOperationBusy=false;
-      paintUpdates();
-    }
-  }
-  window.addEventListener('click',event=>{
-    const button=event.target.closest('[data-v2="stage-update"],[data-v2="apply-staged-update"]');
-    if (!button) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    if(button.disabled||updateActions().busy)return;
-    if(button.dataset.v2==='stage-update')return void runUpdateOperation(false);
-    if(!updateActions().canApply)return;
-    const receipt=updateInfo.staged;
-    dialog('应用已暂存更新','<p class="help">工具将退出并安装 v'+escape(receipt.version)+
-      '。安装完成后将重新打开工具，请先保留未保存的编辑。</p>'+
-      '<button type="button" class="btn primary" style="margin-top:12px" data-install-confirm>立即更新并重启工具</button>');
-    const confirm=document.querySelector('[data-install-confirm]');
-    if(confirm)confirm.onclick=()=>{
-      confirm.closest('.dialog-overlay')?.remove();
-      void runUpdateOperation(true,receipt);
-    };
-  },true);
 
   window.addEventListener('click',event=>{
     const sessions=event.target.closest('[data-test-slots]');
@@ -13964,7 +13777,7 @@
   }
   function canRestore(d,field) {
     if (field==='hp') return number(d?.hp) && d.hp>=0 && number(d.max_hp) && d.hp<d.max_hp && d.max_hp<=100000;
-    return number(d?.satiety) && d.satiety>=0 && d.satiety<10;
+    return number(d?.satiety) && d.satiety>=0 && d.satiety<foodLimit(d);
   }
   let vitalLockBusy=false;
   function paintVitalLocks(){
@@ -14045,7 +13858,7 @@
       const i=c?.index, d=rows[i];
       if (!Number.isInteger(i) || !d || seen.has(i) || (!bulk && i!==index) || !c.before || !c.after) return false;
       seen.add(i);
-      const goals=bulk?{[mode]:mode==='hp'?d.max_hp:10}:fields;
+      const goals=bulk?{[mode]:mode==='hp'?d.max_hp:foodLimit(d)}:fields;
       const keys=Object.keys(c.after).filter(k=>c.after[k]!=null);
       if (!keys.length || Object.keys(c.before).some(k=>c.before[k]!=null && !keys.includes(k))) return false;
       if (keys.some(k=>!vitalKeys.includes(k) || !number(c.before[k]) || !number(c.after[k]) ||
@@ -14086,7 +13899,7 @@
   function editVitals(ctx,d) {
     const version=epoch, owner=workerIdentity(d);
     const initial={x:d.x,y:d.y,hp:d.hp,sat:d.satiety};
-    const limits={x:20000,y:20000,hp:d.max_hp,sat:10};
+    const limits={x:20000,y:20000,hp:d.max_hp,sat:foodLimit(d)};
     const label={x:'X 坐标',y:'Y 坐标',hp:'生命值',sat:'饱食度'};
     const controls=vitalKeys.map(key=>{
       const val=initial[key], max=limits[key], valid=number(val) && val>=0 && number(max) && val<=max;
@@ -14146,7 +13959,7 @@
     const d=selected(selectedDwarf,dwarves(),dwarfKey);
     if (!d || !isCreaturePage() || state.creatureTab!=='矮人') return;
     if (action==='edit-dwarf') return editVitals(ctx,d);
-    if (canRestore(d,mode)) void submitVitals(ctx,d.index,{[mode]:mode==='hp'?d.max_hp:10});
+    if (canRestore(d,mode)) void submitVitals(ctx,d.index,{[mode]:mode==='hp'?d.max_hp:foodLimit(d)});
   },true);
 
   let savingAlias=false;
@@ -14734,6 +14547,70 @@
     };
   },true);
 
+  // An explicit preflight is always required, including a single click on the map.
+  let animalSubmitting=false;
+  function showCreatureSpawnAction(spawn){
+    if(!spawn)return;
+    let button=document.getElementById('ground-animal-picker');
+    if(!button){
+      button=document.createElement('button');button.type='button';
+      button.className='btn soft';button.id='ground-animal-picker';
+      button.innerHTML=icon('plus')+' 自由生成';
+      button.title='指定生物和出生点，支持自由多点与批量排列';
+      button.onclick=openAnimalPicker;
+    }
+    if(button.nextElementSibling!==spawn)spawn.before(button);
+    button.hidden=!!connection.read_only_build||!connection.connected;
+    button.disabled=creatureBusy||animalSubmitting||!resources.creatures.value?.world_session;
+  }
+  async function openAnimalPicker(resume=null){
+    if(!isCreaturePage()||creatureBusy||animalSubmitting||connection.read_only_build)return;
+    const version=epoch;
+    dialog('自由生成生物','<div id="cm-loading" class="help">正在读取当前世界…</div>');
+    const loading=document.getElementById('cm-loading'), panel=loading.closest('.dialog');
+    const current=()=>panel.isConnected && isCreaturePage() && version===epoch;
+    try{
+      const source=await load('creatures',true);
+      if(!current())return;
+      if(!source?.ok||!source.world_session||!source.pid||source.creatures_error)
+        throw Error(source?.error||source?.creatures_error||'请先进入存档并读取生物名单');
+      const owner={pid:source.pid,world_session:source.world_session};
+      const same=()=>current()&&samePetWorld(source,resources.creatures.value)&&!connection.read_only_build;
+      const terrain=await invoke('get_ground_animal_map',owner);
+      if(!current())return;
+      if(!same()||!samePetWorld(source,terrain))throw Error(terrain?.error||'本局已切换，请刷新后重新选点');
+      loading.outerHTML=window.CTWCreaturePicker.form();
+      window.CTWCreaturePicker.mount({dialog:panel,owner,map:terrain,resume,invoke,current:same,notify:text=>toast(escape(text)),
+        onDedicated:({type,key})=>{
+          if(animalSubmitting||!same())return;
+          const close=()=>panel.querySelector('[data-action="close-dialog"]')?.click();
+          if(type==='dwarf'){
+            const btn=document.querySelector('#main [data-action="spawn-dwarf"]');
+            if(!btn||btn.disabled)return toast('当前无法生成居民，请先刷新名单。');
+            close();requestDwarfSpawnDialog(btn,key);
+          }else if(type==='pet'&&petTypeKnown(key)){
+            close();petView.pendingKind=key;
+            creatureChecks.clear();focusedCreature=null;dwarfSearch='';
+            navigate('creatures','pets');
+          }else if(type==='statue'){
+            close();state.itemTab='库存';state.itemCategory='全部';state.itemSearch=key;
+            itemFilter='';showEmptyInventory=true;
+            const target=inventory().find(item=>itemId(item)===key);
+            selectedItem=target?itemKey(target):null;
+            navigate('items','');
+          }
+        },
+        onBusy:active=>{animalSubmitting=active;const btn=document.getElementById('ground-animal-picker');if(btn)btn.disabled=active;},
+        onDone:async reload=>{if(version!==epoch)return;if(reload){await openAnimalPicker(reload);return;}await load('creatures',true);}
+      });
+    }catch(e){
+      if(!current())return;
+      const message=String(e?.message||e);
+      if(loading.isConnected)loading.textContent=message;
+      else dialog('自由生成生物','<p class="help">'+escape(message)+'</p>');
+    }
+  }
+
   function paintCreatureBulk() {
     if (!isCreaturePage()) return;
     const isDwarf = state.creatureTab === '矮人';
@@ -14808,7 +14685,7 @@
     const openedSelection = rows.map(creatureKey);
     dialog('确认生物批量操作', '<p>将以下 ' + rows.length + ' 个' + escape(tab)
       + '的生命值设为 0，此操作无法撤销。</p><div style="max-height:38vh;overflow:auto">'
-      + rows.map(item => '<div class="detail-key"><span>' + escape(item.name) + ' · '
+      + rows.map(item => '<div class="detail-key"><span>' + escape(item.species_name||item.name) + ' · '
         + escape(hasCreatureCell(item) ? '地图格 '+creatureLocation(item)+' #'+item.serial : item.entry) + '</span><b>' + fixed(item.hp) + ' → 0</b></div>').join('')
       + '</div><div class="input-line" style="margin-top:16px">' + btn('取消', 'close-dialog')
       + '<button class="btn" data-confirm-creatures>确认归零</button></div>');
@@ -16253,9 +16130,7 @@ window.addEventListener('click', event => {
     refreshActive();
   };
   window.render = render;
-  window.__CTW_LIVE_VERSION = '2.0.0';
-  const buildLabel=document.querySelector('.side-tools > span');
-  if(buildLabel)buildLabel.textContent='版本 '+window.__CTW_LIVE_VERSION;
+  window.__CTW_LIVE_VERSION = '2.1.0';
   // 提供显式刷新入口，诊断和回归验证均不需要修改 DOM 或调用游戏写入。
   window.CTWLive = Object.freeze({
     refresh: () => refreshActive(true),
@@ -16273,5 +16148,6 @@ window.addEventListener('click', event => {
   invoke('warm_up_process_cache').catch(() => {});
   enableTimeSlider();
   render();
+  updater.start(window.__CTW_LIVE_VERSION);
   setInterval(() => { if (!document.hidden) refreshActive(); }, 3000);
 })();

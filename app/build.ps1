@@ -17,11 +17,13 @@ $petPlacement = Join-Path $PSScriptRoot 'pet-placement.js'
 $playRecord = Join-Path $PSScriptRoot 'play-record.js'
 $objectTrial = Join-Path $PSScriptRoot 'object-trial.js'
 $objectBatch = Join-Path $PSScriptRoot 'object-batch.js'
+$creaturePicker = Join-Path $PSScriptRoot 'creature-picker.js'
 $objectManager = Join-Path $PSScriptRoot 'object-manager.js'
 $itemIcons = Join-Path $PSScriptRoot 'item-icons.js'
 $playerStyles = Join-Path $PSScriptRoot 'player-ui.css'
 $disassemblyList = Join-Path $PSScriptRoot 'disassembly-list.js'
 $connectionPanel = Join-Path $PSScriptRoot 'connection-panel.js'
+$updateCenter = Join-Path $PSScriptRoot 'update-center.js'
 $techBoard = Join-Path $PSScriptRoot 'tech-board.js'
 $outfits = Join-Path $PSScriptRoot 'outfits.js'
 $dismantle = Join-Path $PSScriptRoot 'inventory-dismantle.js'
@@ -80,7 +82,7 @@ $savedTraining = Join-Path $PSScriptRoot 'saved-training.js'
 $features = Join-Path $PSScriptRoot 'player-features.json'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
-foreach ($file in @($design, $patch, $playerStyles, $dismantleStyles, $mapStyles, $objectStyles, $gameStyles, $directorStyle, $personalSkills, $mapPalette, $mapViewport, $mapFront, $mapArea, $objectBatch, $objectManager, $itemIcons, $connectionPanel, $techBoard, $outfits, $disassemblyList, $dismantle, $directorGuide, $directorMap, $liveData, $playRecord, $petPlacement, $objectTrial, $sceneReview, $pandoraSaves, $copyDigest, $mapTemplate, $mapCopy, $objectArea, $candidateLayers, $roomIntersection, $saveStructures, $inventoryCopy, $roomDelta, $roomSurvey, $review, $residentPlan, $savedResidents, $savedArrivals, $savedHealth, $savedDrops, $savedChronicle, $savedInhabitants, $savedTraining, $worldFields, $questLog, $questComparison, $objectArchive, $followUp, $generation, $recipeCopy, $shopCopy, $magicCopy, $rateCopy, $waveCopy, $xmlBundle, $roomBoundary, $slotPlacement, $slotSession, $projectSlot, $saveBasics, $saveComparison, $saveProject, $features)) {
+foreach ($file in @($design, $patch, $playerStyles, $dismantleStyles, $mapStyles, $objectStyles, $gameStyles, $directorStyle, $personalSkills, $mapPalette, $mapViewport, $mapFront, $mapArea, $objectBatch, $creaturePicker, $objectManager, $itemIcons, $connectionPanel, $updateCenter, $techBoard, $outfits, $disassemblyList, $dismantle, $directorGuide, $directorMap, $liveData, $playRecord, $petPlacement, $objectTrial, $sceneReview, $pandoraSaves, $copyDigest, $mapTemplate, $mapCopy, $objectArea, $candidateLayers, $roomIntersection, $saveStructures, $inventoryCopy, $roomDelta, $roomSurvey, $review, $residentPlan, $savedResidents, $savedArrivals, $savedHealth, $savedDrops, $savedChronicle, $savedInhabitants, $savedTraining, $worldFields, $questLog, $questComparison, $objectArchive, $followUp, $generation, $recipeCopy, $shopCopy, $magicCopy, $rateCopy, $waveCopy, $xmlBundle, $roomBoundary, $slotPlacement, $slotSession, $projectSlot, $saveBasics, $saveComparison, $saveProject, $features)) {
     if (-not (Test-Path $file)) {
         Write-Host "缺少文件：$file" -ForegroundColor Red
         exit 1
@@ -107,7 +109,7 @@ $html = $html.Replace('</head>', ('<style id="structure-gates-style">' + [System
 $html = $html.Replace('</head>', ('<style id="director-map-style">' + [System.IO.File]::ReadAllText($directorStyle, [System.Text.Encoding]::UTF8) + '</style></head>'))
 $html = $html.Replace('</head>', ('<style id="player-ui-style">' + [System.IO.File]::ReadAllText($playerStyles, [System.Text.Encoding]::UTF8) + '</style></head>'))
 $shell = [System.IO.File]::ReadAllText($patch, [System.Text.Encoding]::UTF8)
-$live = (@($copyDigest, $mapTemplate, $mapCopy, $objectArea, $candidateLayers, $roomIntersection, $saveStructures, $inventoryCopy, $roomDelta, $roomSurvey, $review, $residentPlan, $savedResidents, $savedArrivals, $savedHealth, $savedDrops, $savedChronicle, $savedInhabitants, $savedTraining, $worldFields, $questLog, $questComparison, $objectArchive, $followUp, $generation, $recipeCopy, $shopCopy, $magicCopy, $rateCopy, $waveCopy, $xmlBundle, $roomBoundary, $slotPlacement, $slotSession, $projectSlot, $saveBasics, $saveComparison, $saveProject, $pandoraSaves, $sceneReview, $objectTrial, $petPlacement, $playRecord, $personalSkills, $mapPalette, $mapViewport, $mapFront, $mapArea, $objectBatch, $objectManager, $itemIcons, $connectionPanel, $techBoard, $outfits, $disassemblyList, $dismantle, $directorGuide, $directorMap, $structureCleanup, $structurePlacer, $structureGates, $liveData) | ForEach-Object {
+$live = (@($copyDigest, $mapTemplate, $mapCopy, $objectArea, $candidateLayers, $roomIntersection, $saveStructures, $inventoryCopy, $roomDelta, $roomSurvey, $review, $residentPlan, $savedResidents, $savedArrivals, $savedHealth, $savedDrops, $savedChronicle, $savedInhabitants, $savedTraining, $worldFields, $questLog, $questComparison, $objectArchive, $followUp, $generation, $recipeCopy, $shopCopy, $magicCopy, $rateCopy, $waveCopy, $xmlBundle, $roomBoundary, $slotPlacement, $slotSession, $projectSlot, $saveBasics, $saveComparison, $saveProject, $pandoraSaves, $sceneReview, $objectTrial, $petPlacement, $playRecord, $personalSkills, $mapPalette, $mapViewport, $mapFront, $mapArea, $objectBatch, $creaturePicker, $objectManager, $itemIcons, $connectionPanel, $updateCenter, $techBoard, $outfits, $disassemblyList, $dismantle, $directorGuide, $directorMap, $structureCleanup, $structurePlacer, $structureGates, $liveData) | ForEach-Object {
     [System.IO.File]::ReadAllText($_, [System.Text.Encoding]::UTF8)
 }) -join "`n"
 

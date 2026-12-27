@@ -4,9 +4,9 @@
 use super::*;
 use crate::structure_sites::generation::whole::{RoomCall, RoomInputs};
 
-const NAME: usize = 0x20;
+pub(super) const NAME: usize = 0x20;
 const SOURCE: usize = 0x80;
-const SHORT: usize = 15;
+pub(super) const SHORT: usize = 15;
 const LEGACY_NAME: u32 = ctw_game::cave::DATA_OFFSET + 0x3cc;
 const BAD: &str = "游戏整座加载的文件名或参数不完整";
 
@@ -23,25 +23,57 @@ fn values(world: u32, file: &str, col: u32, row: u32) -> Result<[u8; 0x100], Str
     {
         return Err(BAD.into());
     }
-    let n = file.len();
+    let mut out = named_value(world, file);
+    for (offset, value) in [col as f32, row as f32, 1., 1.].into_iter().enumerate() {
+        let pos = NAME + 0x1c + 4 * offset;
+        out[pos..pos + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(out)
+}
+
+// Only previously validated room names or fixed catalog IDs reach this code.
+// Long values have a separate original, byte count and owned game string.
+fn named_value(world: u32, text: &str) -> [u8; 0x100] {
+    let n = text.len();
     let mut out = [0u8; 0x100];
     let at = if n <= SHORT { NAME } else { SOURCE };
-    out[at..at + n].copy_from_slice(file.as_bytes());
-    for (pos, value) in [
-        (ITEM_WORLD as usize, world),
-        (NAME + 0x18, n as u32),
-        (NAME + 0x1c, (col as f32).to_bits()),
-        (NAME + 0x20, (row as f32).to_bits()),
-        (NAME + 0x24, 1f32.to_bits()),
-        (NAME + 0x28, 1f32.to_bits()),
-    ] {
+    out[at..at + n].copy_from_slice(text.as_bytes());
+    for (pos, value) in [(ITEM_WORLD as usize, world), (NAME + 0x18, n as u32)] {
         out[pos..pos + 4].copy_from_slice(&value.to_le_bytes());
     }
     if n <= SHORT {
         out[NAME + 0x10] = n as u8;
         out[NAME + 0x14] = SHORT as u8;
     }
+    out
+}
+
+pub(super) fn species_value(
+    scope: RoomInputs,
+    species: animals::Species,
+    x: i32,
+    y: i32,
+) -> Result<[u8; 0x100], String> {
+    let name = species.id();
+    if !scope.long
+        || !valid_pointer(scope.world)
+        || !(SHORT + 1..=32).contains(&name.len())
+        || x < 0
+        || y < 0
+    {
+        return Err("生物名称或选点无效".into());
+    }
+    let mut out = named_value(scope.world, name);
+    let start = CURRENT_DIRECT_PET_COORDS as usize;
+    out[start..start + 4].copy_from_slice(&x.to_le_bytes());
+    out[start + 4..start + 8].copy_from_slice(&y.to_le_bytes());
     Ok(out)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NamedArgument {
+    Room,
+    Creature,
 }
 
 pub(super) fn prepare(
@@ -49,6 +81,7 @@ pub(super) fn prepare(
     base: u32,
     data: u32,
     args: RoomInputs,
+    purpose: NamedArgument,
 ) -> Result<Vec<usize>, String> {
     let template = ctw_game::cave::build_cave(
         0,
@@ -80,7 +113,7 @@ pub(super) fn prepare(
     }
     if args.long {
         // Same long-string block as craft_web_v1.0.py. The game allocates
-        // size+1 and the by-value argument is destroyed once by putRoom.
+        // size+1 and the callee consumes the by-value argument once.
         // The original exported buffer is larger than the modern dispatcher:
         // bind only the verified name and the installed game's operator new.
         if value(0x924) != data + NAME as u32 + 0x18
@@ -96,6 +129,12 @@ pub(super) fn prepare(
         let source = start + 0x942 - 0x923;
         code[source..source + 4].copy_from_slice(&(data + SOURCE as u32).to_le_bytes());
         failed.push(start + 0x936 - 0x923);
+    }
+    if purpose == NamedArgument::Creature {
+        if !args.long {
+            return Err("短名称应使用普通生成流程".into());
+        }
+        return Ok(failed);
     }
     // luaWorld's first field is World*. The receiver must be the address of
     // the already checked WorldInstance slot, not a dereferenced World*.
@@ -192,6 +231,77 @@ mod tests {
         }
         rows
     }
+    // The same offline fixture covers the full closed list. It does not
+    // connect to a game. The original room tests keep their original inputs.
+    fn creature_cases() -> Vec<serde_json::Value> {
+        let original = STEAM_27594712_PET_UPDATE_HOOK_PREFIX;
+        let mut result = Vec::new();
+        let script_words = [1u32, 2, 3, 4, 20, 31];
+        let scope = RoomInputs {
+            world_slot: 0x3200_0000,
+            world: WORLD,
+            function: 0x3300_0000,
+            allocator: 0x3300_0100,
+            script_mod: 0x3200_0100,
+            script_words,
+            long: true,
+        };
+        for kind in animals::test_species() {
+            let name = kind.id();
+            let (payload, param) = creature_argument(kind, 114, 39, Some(scope)).unwrap();
+            assert_eq!(name.len() > SHORT, param.is_some());
+            assert_eq!(
+                creature_argument(kind, 114, 39, None).is_err(),
+                name.len() > SHORT
+            );
+            assert!(creature_argument(kind, -1, 39, Some(scope)).is_err());
+            if name.len() > SHORT {
+                assert_eq!(&payload[SOURCE..SOURCE + name.len()], name.as_bytes());
+                assert_eq!(payload[SOURCE + name.len()], 0);
+                assert!(species_value(
+                    RoomInputs {
+                        long: false,
+                        ..scope
+                    },
+                    kind,
+                    114,
+                    39
+                )
+                .is_err());
+            }
+            for address in [0x1100_0000u32, 0x5500_0000] {
+                for guest in [None, Some(animals::Guest::sample(kind, WORLD))] {
+                    let code = build(
+                        address,
+                        address + CURRENT_PET_CAVE_DATA_OFFSET,
+                        0x2200_0000,
+                        original,
+                        Factory::Pet {
+                            manager_slot: scope.world_slot + 512,
+                            factory: scope.function,
+                            scene_actor: kind.scene_actor(),
+                            long: param.map(|n| n.scope),
+                            guest,
+                        },
+                    )
+                    .unwrap();
+                    assert!(code.len() < CURRENT_PET_CAVE_DATA_OFFSET as usize);
+                    result.push(serde_json::json!({"address":address,"original":original,
+                    "script_words":script_words,"payload":payload.as_slice(),"code":code,"file":name,"animal":true,"guest":guest.is_some(),"scene":kind.scene_actor()}));
+                }
+            }
+        }
+        result
+    }
+    #[test]
+    fn names_cover_inline_and_owned_variants() {
+        let cases = creature_cases();
+        for length in [15, 16, 28] {
+            assert!(cases
+                .iter()
+                .any(|v| v["file"].as_str().unwrap().len() == length));
+        }
+    }
     #[test]
     fn fixed_contract_and_filenames() {
         assert_eq!(cases().len(), 14);
@@ -223,7 +333,9 @@ mod tests {
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        serde_json::to_writer(vm.stdin.take().unwrap(), &cases()).unwrap();
+        let mut rows = cases();
+        rows.extend(creature_cases());
+        serde_json::to_writer(vm.stdin.take().unwrap(), &rows).unwrap();
         assert!(vm.wait().unwrap().success());
     }
 }

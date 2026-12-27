@@ -25,7 +25,11 @@ impl Target {
 }
 
 fn same_worker(a: &Dwarf, b: &Dwarf) -> bool {
-    a.index == b.index && a.address == b.address && a.name == b.name && a.gender == b.gender
+    a.index == b.index
+        && a.address == b.address
+        && a.name == b.name
+        && a.gender == b.gender
+        && a.hero == b.hero
 }
 
 pub(super) fn read(
@@ -52,6 +56,9 @@ pub(super) fn read(
     result["idx"] = json!(worker.index);
     result["address"] = json!(format!("0x{:X}", worker.address));
     result["native_name"] = json!(worker.name);
+    if let Some(hero) = worker.hero {
+        result["hero"] = json!({"id":hero.id,"serial":hero.serial,"title":hero.title});
+    }
     result["gender"] = json!(if worker.gender == 0 { "男" } else { "女" });
     Ok(result)
 }
@@ -75,6 +82,8 @@ mod tests {
 
     fn sample() -> Dwarf {
         Dwarf {
+            hero: None,
+            max_satiety: 10.,
             index: 5,
             address: 0x10000,
             name: "样本".into(),

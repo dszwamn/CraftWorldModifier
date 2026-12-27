@@ -32,6 +32,21 @@ pub struct CreaturePosition {
     pub row: i32,
 }
 
+// Observation-only. This view never produces a creature editing token.
+// A BaseMob is a shared implementation; require a catalog ID on the exact
+// registered actor and a valid transform, health and grid position together.
+#[derive(Debug, Clone)]
+pub struct CatalogMob {
+    pub object: u32,
+    pub component: u32,
+    pub serial: u32,
+    pub position: CreaturePosition,
+    pub hp: f32,
+    pub id: String,
+}
+
+const CURRENT_BASE_MOB: u32 = 0xc49c78;
+
 /// 生物管理器与健康布局的偏移。来源：交接文档 F023。
 pub mod creature_offsets {
     pub const ENEMY_MANAGER_RVA: u32 = 0xDC3604;
@@ -538,6 +553,96 @@ mod read_tests {
     }
 
     #[test]
+    fn catalog_mob_needs_a_known_name_live_owner_and_is_never_an_edit_target() {
+        fn name(mem: &mut ctw_memory::MockMemory, address: u32, data: u32, id: &str) {
+            let mut header = vec![0; 24];
+            header[0..4].copy_from_slice(&data.to_le_bytes());
+            header[16..20].copy_from_slice(&(id.len() as u32).to_le_bytes());
+            header[20..24].copy_from_slice(&31u32.to_le_bytes());
+            mem.map(data, id.as_bytes().to_vec());
+            mem.map(address, header);
+        }
+        let object = 0x9000_0000u32;
+        let component = object + 0x568;
+        let mut mem = sample(
+            0xe9053c,
+            &[(component, CURRENT_BASE_MOB), (component, CURRENT_BASE_MOB)],
+        );
+        for (a, v) in [
+            (BASE + 0xeb2650, WORLD),
+            (BASE + 0xe90560, GAME),
+            (GAME + 0x30, WORLD),
+            (WORLD + 0x468, 0xa000_0000),
+            (WORLD + 0x47c, 230),
+            (WORLD + 0x480, 100),
+            (WORLD + 0x488, 48),
+            (object + 0x428, 6936f32.to_bits()),
+            (object + 0x42c, 1464f32.to_bits()),
+            (object + 0x4c + 0x6c, WORLD),
+            (object + 0x4c + 0x28, 0xa100_0000),
+            (0xa100_0004, object + 0x4c),
+            (0xa100_007c, 314),
+        ] {
+            mem.map(a, v.to_le_bytes().to_vec());
+        }
+        for off in [0x190, 0x1c0] {
+            let h = 64f32.to_bits();
+            mem.map(
+                object + off,
+                [h, h, 0, 0]
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect(),
+            );
+        }
+        let known = |s: &str| matches!(s, "ww_lizard_worker" | "dwarf_fortress_bow");
+        assert!(current_game(&mut mem)
+            .catalog_mobs(known)
+            .unwrap()
+            .is_empty());
+        name(&mut mem, object + 0x5c, 0xa200_0000, "ww_lizard_worker");
+        let original = mem.snapshot();
+        {
+            let game = current_game(&mut mem);
+            assert!(game.catalog_mobs(|_| false).unwrap().is_empty());
+            let mobs = game.catalog_mobs(known).unwrap();
+            assert_eq!(mobs.len(), 1);
+            let row = &mobs[0];
+            assert_eq!(
+                (row.id.as_str(), row.serial, row.hp),
+                ("ww_lizard_worker", 314, 64.)
+            );
+            assert_eq!((row.position.col, row.position.row), (144, 30));
+            assert!(game.scan_creatures_with_diagnostics().unwrap().0.is_empty());
+        }
+        assert!(current_game(&mut mem)
+            .creature_health_target(SLOTS)
+            .is_err());
+        assert_eq!(original, mem.snapshot());
+        name(
+            &mut mem,
+            component + 0x2fc,
+            0xa200_0040,
+            "dwarf_fortress_bow",
+        );
+        assert!(current_game(&mut mem)
+            .catalog_mobs(known)
+            .unwrap()
+            .is_empty());
+        mem.write(object + 0x5c + 0x10, &0u32.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            current_game(&mut mem).catalog_mobs(known).unwrap()[0].id,
+            "dwarf_fortress_bow"
+        );
+        mem.write(object + 0x190, &[0; 16]).unwrap();
+        assert!(current_game(&mut mem)
+            .catalog_mobs(known)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
     fn current_targets_use_two_validated_health_locations_and_transform_identity() {
         let skeleton = 0x9000_0000;
         let bear = 0x9100_0000;
@@ -710,19 +815,60 @@ impl<'a, M: MemorySource> Game<'a, M> {
             "zombie" => "zombie_solder",
             _ => return None,
         };
+        self.registered_species(row, expected)
+    }
+
+    /// A shared AI family alone is not a species. Reuse the room verifier
+    /// and require the exact primary ID of a known surface animal.
+    pub fn ground_animal_identity(&self, row: &CreatureRow) -> Option<&'static str> {
+        if self.reads.steam != Some(ctw_memory::STEAM_27594712)
+            || row.category != "other"
+            || !row.secure
+            || !valid_runtime_pointer(row.object as i32)
+            || !matches!(row.id, "sheep" | "chicken" | "yak")
+        {
+            return None;
+        }
+        self.registered_species(row, row.id)
+    }
+
+    fn registered_species(
+        &self,
+        row: &CreatureRow,
+        expected: &'static str,
+    ) -> Option<&'static str> {
+        let id = self.active_primary_id(row)?;
+        id.eq_ignore_ascii_case(expected).then_some(expected)
+    }
+
+    /// Read the exact ID only if the same registered actor still owns the entry.
+    pub fn active_primary_id(&self, row: &CreatureRow) -> Option<String> {
+        if self.reads.steam != Some(ctw_memory::STEAM_27594712)
+            || !matches!(row.category, "monster" | "other")
+            || !valid_runtime_pointer(row.object as i32)
+        {
+            return None;
+        }
         let serial = row.serial?;
-        let component = row.object.checked_add(0x568)?;
+        let component = row
+            .object
+            .checked_add(if row.secure { 0x568 } else { 0x128 })?;
         let valid = || {
             self.peek_i32(row.entry).map(|v| v as u32) == Some(component)
                 && self.peek_i32(component).map(|v| v as u32)
                     == self.base.checked_add(row.vtable_rva)
-                && self.creature_serial(row.object, true) == Some(serial)
+                && self.creature_serial(row.object, row.secure) == Some(serial)
         };
         if !valid() {
             return None;
         }
-        let id = self.read_native_string_object(row.object.checked_add(0x5c)?, 32);
-        (id.eq_ignore_ascii_case(expected) && valid()).then_some(expected)
+        let id = self.read_native_string_object(
+            row.object
+                .checked_add(if row.secure { 0x5c } else { 0x10 })?,
+            32,
+        );
+        (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && valid())
+            .then(|| id.to_ascii_lowercase())
     }
 
     fn creature_serial(&self, object: u32, secure: bool) -> Option<u32> {
@@ -814,9 +960,7 @@ impl<'a, M: MemorySource> Game<'a, M> {
             .map(|(rows, missing)| (rows, missing.values().sum()))
     }
 
-    pub fn scan_creatures_with_diagnostics(
-        &self,
-    ) -> Result<(Vec<CreatureRow>, std::collections::BTreeMap<u32, u32>), String> {
+    fn creature_entries(&self) -> Result<(u32, u32), String> {
         let base = self.base;
         let manager = self
             .peek_i32(
@@ -832,7 +976,7 @@ impl<'a, M: MemorySource> Game<'a, M> {
             .peek_i32(manager + creature_offsets::ENEMY_END_OFF)
             .ok_or("生物管理器数组终点不可读")? as u32;
         if begin == 0 && end == 0 {
-            return Ok((Vec::new(), Default::default()));
+            return Ok((0, 0));
         }
         if !valid_runtime_pointer(begin as i32)
             || !valid_runtime_pointer(end as i32)
@@ -844,6 +988,128 @@ impl<'a, M: MemorySource> Game<'a, M> {
         let count = (end - begin) / 4;
         if count > creature_offsets::ENEMY_MAX_ENTRIES {
             return Err(format!("生物数量异常：{count}"));
+        }
+        Ok((begin, count))
+    }
+
+    /// Return only catalog actors in the same supported world. Keep these
+    /// separate from the list handled by creature_health_target.
+    pub fn catalog_mobs(&self, known: impl Fn(&str) -> bool) -> Result<Vec<CatalogMob>, String> {
+        if self.reads.steam != Some(ctw_memory::STEAM_27594712) {
+            return Ok(Vec::new());
+        }
+        let (begin, count) = self.creature_entries()?;
+        let Some(grid) = self.creature_grid() else {
+            return Ok(Vec::new());
+        };
+        let mut result = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..count {
+            let slot = begin + i * 4;
+            let Some(component) = self
+                .peek_i32(slot)
+                .filter(|p| valid_runtime_pointer(*p))
+                .map(|p| p as u32)
+            else {
+                continue;
+            };
+            if !seen.insert(component)
+                || self.peek_i32(component).map(|p| p as u32)
+                    != self.base.checked_add(CURRENT_BASE_MOB)
+            {
+                continue;
+            }
+            if let Some(mob) = self.read_catalog_mob(slot, component, grid, &known) {
+                result.push(mob);
+            }
+        }
+        Ok(result)
+    }
+
+    fn read_catalog_mob(
+        &self,
+        slot: u32,
+        component: u32,
+        grid: (i32, i32, i32),
+        known: &impl Fn(&str) -> bool,
+    ) -> Option<CatalogMob> {
+        // Reuse the two actor layouts already supported by this reader.
+        // The transform's owner and world identify the layout independently
+        // of the name. Never infer an ID from HP or the shared class.
+        let mut owners = [false, true].into_iter().filter_map(|secure| {
+            let object = component.checked_sub(if secure { 0x568 } else { 0x128 })?;
+            if !valid_runtime_pointer(object as i32) {
+                return None;
+            }
+            let serial = self.creature_serial(object, secure)?;
+            Some((object, secure, serial))
+        });
+        let (object, secure, serial) = owners.next()?;
+        if owners.next().is_some() {
+            return None;
+        }
+        let valid = || {
+            self.peek_i32(slot).map(|v| v as u32) == Some(component)
+                && self.peek_i32(component).map(|v| v as u32)
+                    == self.base.checked_add(CURRENT_BASE_MOB)
+                && self.creature_serial(object, secure) == Some(serial)
+        };
+        let position = self.creature_position(object, component, grid)?;
+        let hp = if secure {
+            self.read_secure_float(object + 0x190, 0., 1e7, 0.05)?
+        } else {
+            self.peek_f32(object + 0xe4)?
+        };
+        let maximum = self.verified_max_health(object, secure)?;
+        if !hp.is_finite() || hp <= 0. || hp > maximum + 0.05 {
+            return None;
+        }
+        // Python's _read_runtime_creature_definition uses the saved name
+        // on BaseMob as well as the primary GameObject name. Never replace
+        // a conflicting exact variant by the common AI family.
+        let primary = object.checked_add(if secure { 0x5c } else { 0x10 })?;
+        let mut found = None;
+        for field in [
+            Some(primary),
+            component.checked_add(0x2fc),
+            secure.then(|| object + 0x15c),
+            secure.then(|| object + 0x384),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let name = self
+                .read_native_string_object(field, 32)
+                .to_ascii_lowercase();
+            if name.is_empty()
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || !known(&name)
+            {
+                continue;
+            }
+            if found.as_ref().is_some_and(|old| old != &name) {
+                return None;
+            }
+            found = Some(name);
+        }
+        let id = found?;
+        valid().then_some(CatalogMob {
+            object,
+            component,
+            serial,
+            position,
+            hp,
+            id,
+        })
+    }
+
+    pub fn scan_creatures_with_diagnostics(
+        &self,
+    ) -> Result<(Vec<CreatureRow>, std::collections::BTreeMap<u32, u32>), String> {
+        let base = self.base;
+        let (begin, count) = self.creature_entries()?;
+        if count == 0 {
+            return Ok((Vec::new(), Default::default()));
         }
         let pet_vtable = base.wrapping_add(self.reads.pet_component);
         let grid = self.creature_grid();

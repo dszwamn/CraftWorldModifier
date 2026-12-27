@@ -19,7 +19,7 @@
       check(q('[data-v2=stage-update]').disabled,'untrusted stage permitted');
       check(q('[data-v2=apply-staged-update]').disabled,'untrusted update permitted');
     }
-    check(q('#update-build').innerText.includes(window.__CTW_LIVE_VERSION),'wrong build');
+    check(q('[data-update-view-root] h2').innerText.includes(window.__CTW_LIVE_VERSION),'wrong build');
     check(!window.__CTW_ERRORS?.length,'script error');
     Object.assign(result,{ok:true,version:status.current_version,trusted:!!status.trust?.configured});
   }catch(e){result.error=String(e.message||e);}

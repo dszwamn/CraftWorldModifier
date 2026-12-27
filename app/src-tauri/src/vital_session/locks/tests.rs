@@ -7,6 +7,8 @@ fn world(pid: u32, token: &str) -> World {
 
 fn dwarf(index: i32, hp: f32, satiety: f32) -> Dwarf {
     Dwarf {
+        hero: None,
+        max_satiety: 10.,
         index,
         address: 0x10000 + index as u32 * 0x1000,
         name: format!("居民{index}"),

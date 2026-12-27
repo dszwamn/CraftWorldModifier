@@ -239,6 +239,37 @@ class ResidentWorkflow(unittest.TestCase):
         self.loc(ALL).check()
         self.submit(4, 5)
 
+    def test_other_rows_after_scroll_mixed_select_all_and_exact_batch(self):
+        # One mock screen with ten supplemental entries at the end of the
+        # scroll area. Duplicate fish names must still identify individuals.
+        names=['ball_fish','fish_yellow','piranha_deep','piranha_deep','fish_red',
+               'piranha_deep','piranha_deep','fish_yellow','dwarf_fortress_bow','fish_yellow']
+        template=self.rows[4]
+        self.rows=self.rows[:4]
+        for i in range(115):
+            serial=12000+i
+            family='sheep' if i<105 else names[i-105]
+            entry=hex(0x10000+i*4) if i<105 else f'observed-{family}-{serial}'
+            row=dict(template,id=family,name=family,species_id=family,species_name=family,
+                serial=serial,hp=27 if family=='dwarf_fortress_bow' else 4.5,editable=True,
+                entry=entry,object=f'actor-{serial}',vtable='registry' if i>=105 else '0x123000',
+                creature_token=f'actor:{serial}',col=135+i%8,row=30)
+            self.rows.append(row)
+        self.page.evaluate("rows=>{__F.get_creature_list.creatures=rows}",self.rows)
+        self.loc('#main .heading-actions [data-action="refresh"]').first.click()
+        self.tab("其他")
+        expect(self.loc(SELECT)).to_have_count(115)
+        expect(self.loc(SELECT+":disabled")).to_have_count(0)
+        self.loc(SELECT).last.check()
+        self.loc(SELECT).nth(113).check()
+        self.checked(117,118)
+        self.loc(ALL).check()
+        self.checked(*range(4,119))
+        self.loc(SELECT).last.uncheck()
+        self.assertTrue(self.loc(ALL).evaluate("e=>e.indeterminate"))
+        self.loc(ALL).check()
+        self.submit(*range(4,119))
+
     def test_confirmation_rejects_reused_slot(self):
         self.tab("怪物")
         self.loc(SELECT).first.click()

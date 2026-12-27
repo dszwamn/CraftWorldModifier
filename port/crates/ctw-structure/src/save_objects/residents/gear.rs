@@ -60,6 +60,7 @@ pub fn equipment_copy(data: &[u8], serial: u32, edits: &[(&str, &str, &str)]) ->
         .iter_mut()
         .find(|r| r.serial == serial)
         .ok_or("存档居民不存在")?;
+    selected.editable()?;
     let area = selected.equipment_span.clone();
     if data[area.clone()] != selected.encode_gear()? {
         return Err("原装备记录无法无损重建");

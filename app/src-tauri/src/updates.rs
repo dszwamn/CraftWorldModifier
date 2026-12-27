@@ -1,6 +1,9 @@
 use semver::Version;
 use serde_json::{json, Value};
 
+mod feed;
+mod health;
+mod http;
 mod manifest;
 mod package;
 #[cfg(test)]
@@ -9,6 +12,7 @@ mod source;
 
 const API_URL: &str = "https://api.github.com/repos/dszwamn/CraftWorldModifier/releases/latest";
 const RELEASE_PAGE: &str = "https://github.com/dszwamn/CraftWorldModifier/releases";
+const RELEASE_LATEST: &str = "https://github.com/dszwamn/CraftWorldModifier/releases/latest";
 const CHANNEL: &str = "rust";
 const CHANNEL_MESSAGE: &str = "自动安装需要独立发布并签名的 Rust 更新包。";
 pub(super) const UPDATE_HELPER_FLAG: &str = "--ctw-update-helper";
@@ -40,6 +44,9 @@ fn replace_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
 
 fn stable_release_version(tag: &str) -> Result<Version, String> {
     let trimmed = tag.trim();
+    if tag != trimmed || trimmed.len() > 64 {
+        return Err("发布版本号格式无效".into());
+    }
     let value = trimmed
         .strip_prefix('v')
         .or_else(|| trimmed.strip_prefix('V'))
@@ -63,10 +70,15 @@ fn release_result(release: &Value) -> Result<Value, String> {
 
 fn release_result_for_source(release: &Value, source: &source::Source) -> Result<Value, String> {
     source.validate()?;
+    if ["draft", "prerelease"]
+        .iter()
+        .any(|k| release.get(*k).is_some_and(|v| v != false))
+    {
+        return Err("此发布不是正式版".into());
+    }
     let tag = release
         .get("tag_name")
         .and_then(Value::as_str)
-        .map(str::trim)
         .filter(|tag| !tag.is_empty())
         .ok_or("GitHub 未返回发布标签")?;
     if let Some(channel) = release.get("channel").and_then(Value::as_str) {
@@ -94,7 +106,9 @@ fn release_result_for_source(release: &Value, source: &source::Source) -> Result
         "trust": source.trust_status(),
         "current_version": version(),
         "latest_version": latest.to_string(),
-        "reference_is_newer": latest > current,
+        "reference_is_newer": newer,
+        "version_state": if newer {"newer"} else if latest==current {"current"} else {"ahead"},
+        "official_feed":source.official(),
         "channel": source.channel(),
         "target": source.target(),
         "reference_release": {
@@ -102,17 +116,29 @@ fn release_result_for_source(release: &Value, source: &source::Source) -> Result
             "published_at": release.get("published_at"),
             "notes": release.get("body").and_then(Value::as_str).unwrap_or(""),
         },
-        "release_page": RELEASE_PAGE,
-        "message": if package_available && newer {
-            "已找到签名更新所需的发布资产。暂存时仍会重新下载并校验清单、签名和程序摘要。"
+        "release_page": RELEASE_LATEST,
+        "message": if !newer {
+            if latest==current {"已是最新版本。"}else{"本机版本高于当前发布版，无需更新。"}
         } else if package_available {
-            "已找到完整发布资产，但发布版本不高于当前版本。"
-        } else if source.configured() {
-            "已读取发布信息，但当前没有可暂存的完整签名资产。"
+            "已找到安装包，下载后将核对发布签名和文件内容。"
+        } else if !source.configured() {
+            "当前更新源未配置可信公钥，可前往发布页手动下载。"
         } else {
-            "已读取参考发布信息。请在本地配置真实可信公钥后才会开放暂存。"
+            "此版本暂未提供完整的签名更新包，可前往发布页手动下载。"
         }
     }))
+}
+
+pub(super) fn prepare_window() -> Result<bool, String> {
+    health::prepare()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(super) fn update_window_ready(
+    window: tauri::WebviewWindow,
+    ui_version: String,
+) -> Result<&'static str, String> {
+    health::confirm(window, &ui_version)
 }
 
 pub(super) fn get_update_info_snapshot() -> Value {
@@ -145,13 +171,13 @@ fn update_info_for(loaded: Result<source::Source, String>) -> Value {
         "version": version(),
         "channel": source.channel(),
         "target": source.target(),
-        "release_page": RELEASE_PAGE,
+        "release_page": RELEASE_LATEST,
         "feed_url": source.feed_url(),
         "trust": source.trust_status(),
         "staged": staged,
         "staged_error": staged_error,
         "package_ready": staged != Value::Null,
-        "message": if source.configured() { "已读取可信更新配置。联网检查后才会判断是否存在可暂存的发布物。" } else { CHANNEL_MESSAGE },
+        "message": if source.builtin() { "内置发布公钥可用。" } else if source.configured() { "已读取自定义公钥。" } else { CHANNEL_MESSAGE },
     })
 }
 
@@ -172,14 +198,27 @@ pub(super) async fn get_update_info() -> Value {
 pub(super) async fn check_for_update() -> Value {
     match tauri::async_runtime::spawn_blocking(|| {
         let source = source::load()?;
-        source::read_json(source.feed_url())
-            .and_then(|data| release_result_for_source(&data, &source))
+        let release = feed::latest(&source)?;
+        let mut result = release_result_for_source(&release.data, &source)?;
+        result["checked_at"] = json!(feed::epoch());
+        result["checked_via"] = json!(release.via);
+        result["notice"] = json!(release.notice);
+        result["retry_at"] = json!(release.retry_at);
+        Ok::<Value, String>(result)
     })
     .await
     {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => json!({"ok": false, "error": error, "available": false}),
         Err(error) => json!({"ok": false, "error": error.to_string(), "available": false}),
+    }
+}
+
+#[tauri::command]
+pub(super) fn reset_update_source() -> Value {
+    match source::use_official() {
+        Ok(()) => get_update_info_snapshot(),
+        Err(error) => json!({"ok":false,"error":error}),
     }
 }
 
@@ -226,7 +265,7 @@ pub(super) fn stage_update(expected_version: String, channel: String, target: St
         if channel != source.channel() || target != source.target() {
             return Err("更新渠道或平台已变化，请重新检查".into());
         }
-        let release = source::read_json(source.feed_url())?;
+        let release = feed::latest(&source)?.data;
         let report = release_result_for_source(&release, source)?;
         if report["package_ready"] != true || report["latest_version"] != expected_version {
             return Err("发布内容已变化，请重新检查更新".into());
@@ -361,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_reference_release_cannot_be_installed() {
+    fn newer_notice_does_not_authorize_an_unsigned_installer() {
         let result = release_result(&json!({
             "tag_name": "v9.0.0",
             "assets": [{"name": "CraftWorldModifier.exe"}],

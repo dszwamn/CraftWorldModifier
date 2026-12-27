@@ -579,6 +579,33 @@ fn write_inline_class(process: &mut LiveProcess, address: u32, class: &str) -> R
         .map_err(|err| err.to_string())
 }
 
+
+/// Resident classes are independent of localized names and appearance.
+/// Only reads the active roster. Long hero class names use the same checked
+/// heap-string convention as other game-defined resource names.
+pub(crate) fn resident_classes(
+    p: &mut LiveProcess,
+) -> Result<std::collections::BTreeMap<u32, (String, u32)>, String> {
+    if p.read_only_build() != Some(ctw_memory::STEAM_27594712) {
+        return Err("当前版本未验证英雄名册".into());
+    }
+    let world=current_world(p)?;
+    let before=world.workers(p)?;
+    let mut classes=std::collections::BTreeMap::new();
+    let mut serials=BTreeSet::new();
+    let base=p.base;
+    let game=Game::new(p,base);
+    for &worker in &before {
+        let info=game.resident_class(worker).ok_or("居民类型不明确，请等地图加载完成后重试")?;
+        if !serials.insert(info.1) || game.resident_class(worker).as_ref()!=Some(&info){
+            return Err("居民编号或类型有变化，请重新读取".into());
+        }
+        classes.insert(worker,info);
+    }
+    if before!=world.workers(p)? {return Err("居民名单正在变化，请稍后重试".into())}
+    Ok(classes)
+}
+
 fn new_worker(
     process: &LiveProcess,
     before: &BTreeSet<u32>,
@@ -1583,6 +1610,8 @@ mod tests {
     #[test]
     fn spawn_reentry_identity_requires_one_name_and_gender_match() {
         let dwarf = ctw_game::Dwarf {
+            hero: None,
+            max_satiety: 10.,
             index: 3,
             address: 0x10000,
             name: "新居民".into(),

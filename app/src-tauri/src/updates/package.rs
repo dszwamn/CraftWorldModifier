@@ -13,7 +13,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(windows)]
@@ -22,8 +22,6 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const HELPER_WAIT_MS: u32 = 60_000;
-const HEALTH_WAIT: Duration = Duration::from_secs(3);
-const HEALTH_POLL: Duration = Duration::from_millis(75);
 
 const STAGING_DIR: &str = "update-staging";
 const STATE_FILE: &str = "update-state.json";
@@ -194,7 +192,9 @@ pub(super) fn stage(
     release: &Value,
     current: &Version,
 ) -> Result<Value, String> {
-    stage_with_reader(source, release, current, source::read_bytes)
+    stage_with_reader(source, release, current, |url, limit, label| {
+        super::feed::read_asset(source, url, limit, label)
+    })
 }
 
 fn stage_with_reader(
@@ -428,22 +428,6 @@ fn timestamp() -> u128 {
         .unwrap_or_default()
 }
 
-fn remove_stale_helpers(parent: &Path) {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
-        if name.starts_with(".ctw-update-helper-") && name.ends_with(".exe") {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
 pub(super) fn schedule_install(stage: &ValidatedStage) -> Result<Value, String> {
     let current = std::env::current_exe().map_err(io)?;
     let current = current.canonicalize().map_err(io)?;
@@ -453,7 +437,6 @@ pub(super) fn schedule_install(stage: &ValidatedStage) -> Result<Value, String> 
     let parent = current
         .parent()
         .ok_or_else(|| "当前程序目录不可用，拒绝启动安装助手".to_string())?;
-    remove_stale_helpers(parent);
     let helper = parent.join(helper_name());
     if let Err(error) = fs::copy(&current, &helper) {
         let _ = fs::remove_file(&helper);
@@ -517,14 +500,20 @@ fn wait_for_parent(pid: u32) -> Result<(), String> {
     use windows::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
-    let handle = unsafe {
+    let handle = match unsafe {
         OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
             false,
             pid,
         )
-    }
-    .map_err(|error| format!("无法等待旧程序退出：{error}"))?;
+    } {
+        Ok(handle) => handle,
+        // A quick shutdown can retire this PID before the helper opens it.
+        Err(e) if e.code() == windows::Win32::Foundation::ERROR_INVALID_PARAMETER.to_hresult() => {
+            return Ok(())
+        }
+        Err(e) => return Err(format!("无法等待旧程序退出：{e}")),
+    };
     let result = unsafe { WaitForSingleObject(handle, HELPER_WAIT_MS) };
     unsafe {
         CloseHandle(handle).ok();
@@ -569,31 +558,7 @@ fn verify_payload_file(path: &Path, state: &StagedState) -> Result<(), String> {
     Ok(())
 }
 
-fn spawn_and_check_health(target: &Path) -> Result<(), String> {
-    let mut child = Command::new(target)
-        .spawn()
-        .map_err(|error| format!("新程序启动失败：{error}"))?;
-    let deadline = Instant::now() + HEALTH_WAIT;
-    loop {
-        match child
-            .try_wait()
-            .map_err(|error| format!("读取新程序状态失败：{error}"))?
-        {
-            Some(status) => {
-                return Err(format!(
-                    "新程序在健康检查窗口内退出：{}",
-                    status
-                        .code()
-                        .map_or_else(|| "异常结束".to_string(), |code| code.to_string())
-                ));
-            }
-            None if Instant::now() >= deadline => return Ok(()),
-            None => std::thread::sleep(HEALTH_POLL),
-        }
-    }
-}
-
-fn file_digest(path: &Path) -> Result<ring::digest::Digest, String> {
+pub(super) fn file_digest(path: &Path) -> Result<ring::digest::Digest, String> {
     use std::io::Read;
 
     plain(path, false)?;
@@ -671,26 +636,30 @@ pub(super) fn run_update_helper(args: &[String]) -> Result<(), String> {
     {
         return Err("更新助手目标不在当前程序目录，拒绝替换".into());
     }
+    // A helper can replace only a byte-identical copy of its own application.
+    // Wait before checking the stage again, as the parent might already be gone.
+    let original = file_digest(&current_helper)?;
+    verify_original(&target, &original)?;
     let _helper_cleanup = HelperCleanup(helper.clone());
-    let source = source::load()?;
-    let current = Version::parse(env!("CARGO_PKG_VERSION"))
-        .map_err(|_| "当前版本号不是有效稳定版本号".to_string())?;
-    let stage = validate_staged(&source, &current)?;
-    if stage.package.canonicalize().map_err(io)? != package.canonicalize().map_err(io)? {
-        return Err("更新助手暂存包与已验证状态不一致".into());
-    }
-    if !target.is_file() || !package.is_file() {
-        return Err("更新助手目标程序或暂存包不可读".into());
-    }
     wait_for_parent(parent_pid)?;
-    install_staged_files(
-        &source,
-        &current,
-        &stage,
-        &package,
-        &target,
-        spawn_and_check_health,
-    )
+    verify_original(&target, &original)?;
+    let result = (|| {
+        let source = source::load()?;
+        let current = Version::parse(env!("CARGO_PKG_VERSION"))
+            .map_err(|_| "当前版本号不是有效稳定版本号".to_string())?;
+        let stage = validate_staged(&source, &current)?;
+        if stage.package.canonicalize().map_err(io)? != package.canonicalize().map_err(io)? {
+            return Err("更新助手暂存包与已验证状态不一致".into());
+        }
+        install_staged_files(&source, &current, &stage, &package, &target, |path| {
+            super::health::launch(path, &stage.state.version)
+        })
+    })();
+    // Reopen only an intact original, never an unverified replacement.
+    if result.is_err() && verify_original(&target, &original).is_ok() {
+        super::health::reopen(&target)?;
+    }
+    result
 }
 
 // This is also the offline test boundary. Only the real helper supplies a

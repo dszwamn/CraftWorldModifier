@@ -2227,7 +2227,7 @@ section.dialog.entity-place-dialog{width:min(760px,94vw);max-height:94vh;padding
     <button class="nav" data-utility-page="tools"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg><span>设置与工具</span></button>
     <span hidden id="fav-icon"></span><span hidden id="profile-icon"></span></div><div class="side-bottom">
       <div class="save-card"><small>最近存档 <span style="margin-left:auto" id="save-slot">—</span></small><div class="worldname" id="save-name">—</div><small><span class="dot"></span><span id="save-note">读取中</span></small></div>
-      <div class="side-tools"><span>打造世界工具箱</span><button data-action="settings" title="设置与工具" aria-label="打开设置与工具" id="settings-icon"></button></div>
+      <div class="side-tools"><span><button type="button" data-go="tools" data-view="updates" class="up-version" title="打开更新中心">打造世界工具箱</button></span><button data-action="settings" title="设置与工具" aria-label="打开设置与工具" id="settings-icon"></button></div>
     </div>
   </aside>
   <header class="topbar">
@@ -2235,7 +2235,7 @@ section.dialog.entity-place-dialog{width:min(760px,94vw);max-height:94vh;padding
       <button type="button" class="online" data-go="tools" data-view="diagnostics" aria-label="查看连接与读取诊断" style="border:0;background:transparent;padding:0"><span class="dot"></span>检查连接中</button><span class="divider"></span>
       <button class="world-select" data-action="save-info"><span id="recent-slot">存档信息</span> <span id="chevron-icon"></span></button>
     </div>
-    <div class="top-right"><span class="top-mode" id="top-mode">读取中</span><button class="search-command" data-action="search" aria-label="搜索功能"><span id="search-icon"></span><span>搜索功能、物品…</span><kbd>Ctrl K</kbd></button><button class="iconbtn" data-action="theme" title="切换深浅主题" aria-label="切换深浅主题" id="theme-icon"></button><button class="iconbtn" data-action="history" title="操作历史" aria-label="操作历史" id="history-icon"></button></div>
+    <div class="top-right"><button class="up-notify" type="button" data-go="tools" data-view="updates" hidden></button><span class="top-mode" id="top-mode">读取中</span><button class="search-command" data-action="search" aria-label="搜索功能"><span id="search-icon"></span><span>搜索功能、物品…</span><kbd>Ctrl K</kbd></button><button class="iconbtn" data-action="theme" title="切换深浅主题" aria-label="切换深浅主题" id="theme-icon"></button><button class="iconbtn" data-action="history" title="操作历史" aria-label="操作历史" id="history-icon"></button></div>
   </header>
   <main class="main" id="main" aria-live="polite"></main>
   <footer class="footer"><span id="shield-icon"></span><span>最近操作</span><span class="divider" style="height:12px"></span><span class="recent" id="footer-recent"></span><button data-action="undo">撤销</button><button data-action="redo" disabled>重做</button><span class="spacer"></span><span id="footer-status">实时读取</span><button data-action="history">操作记录 <span id="up-icon"></span></button></footer>
@@ -2974,7 +2974,7 @@ function historyView(){return vhead('操作记录','显示本次会话最近 40 
  <div class="log-footer"><span id="log-note" class="help" role="status"></span><button data-log-redo class="btn small soft" disabled>重做最近撤销</button></div></section>`}
 function toolsView(){return vhead('设置与工具','管理游戏目录、检查连接，查看近期操作和版本更新。')+
  `<section class="panel toolbox-contact" aria-label="关于打造世界工具箱">
-    <div><h2>打造世界工具箱 <small class="tag">v2.0.0</small></h2><p class="help">在 GitHub 查看源码、下载新版或反馈问题。</p></div>
+    <div><h2>打造世界工具箱 <small class="tag">v2.1.0</small></h2><p class="help">在 GitHub 查看源码、下载新版或反馈问题。</p></div>
     <div class="toolbox-contact-row"><span>GitHub</span><a data-project-home href="https://github.com/dszwamn/CraftWorldModifier" rel="noopener noreferrer">github.com/dszwamn/CraftWorldModifier</a><button type="button" class="textbtn" data-copy-project="url">复制链接</button></div>
     <div class="toolbox-contact-row"><span>联系作者</span><strong>QQ <span data-author-qq>2941791497</span></strong><button type="button" class="textbtn" data-copy-project="qq">复制 QQ</button></div>
     <span class="help" id="project-feedback" role="status"></span>
@@ -2991,29 +2991,52 @@ function diagnosticsView(){return vhead('连接诊断','检查游戏进程、存
  `}
 function dataView(){return vhead('本地与内嵌数据','保持读取来源清楚，内嵌目录与本地游戏资源分别处理。')+
  `<div class="grid2"><section class="panel panel-pad"><div class="panel-head"><h2>${icon('layers')}内嵌资料</h2><span class="tag">随应用提供</span></div><p class="help">结构、方块、科技与潘多拉目录可以离线浏览。读取目录不代表其运行时对象已载入。</p><div class="rule"></div><div id="embedded-data-status" class="help">正在读取内嵌目录…</div>${vbtn('读取内嵌目录','read-embedded','soft','refresh')}</section><section class="panel panel-pad"><div class="panel-head"><h2>${icon('cube')}本地游戏目录</h2><span class="tag" id="local-data-mode">自动识别</span></div><label class="field"><span>当前来源</span><input id="local-data-source" readonly value="正在自动识别…"></label><p id="local-data-status" class="help" style="margin-top:9px">正在读取本地数据状态…</p><div id="local-data-counts" class="help" style="white-space:pre-line"></div><div id="local-data-warning" role="status" style="margin-top:6px"></div><div class="inline-buttons" style="margin-top:12px">${vbtn('选择目录','choose-game-folder','')}<button type="button" class="btn soft" data-v2="auto-game-folder" hidden>恢复自动识别</button>${vbtn('同步本地数据','sync-local','soft')}<button type="button" class="btn soft" data-world-diag>任务定义</button><button type="button" class="btn" data-xml-bundle>整合 XML…</button></div></section></div>`}
-function updatesView(){return vhead('更新中心','查看当前版本和发布说明。仅在点击检查更新后联网。')+
- `<div class="grid2" data-update-view-root>
- <section class="panel panel-pad">
-  <div class="panel-head"><h2>当前版本</h2><span class="tag" id="update-build"></span></div>
-  <p class="help" id="update-info" data-no-loading-normalize>正在读取本地版本…</p>
-  <div class="rule"></div>
-  <div class="detail-key"><span>更新来源</span><b id="update-channel"></b></div>
-  <div class="detail-key"><span>检查状态</span><b id="update-status" role="status">尚未联网检查</b></div>
-  <div id="update-actions" class="inline-buttons">${vbtn('检查更新','check-update','primary','refresh')}</div>
-  <details class="update-source-options"><summary>高级设置</summary>
-   <p class="help">仅在发布方提供更新地址和验证公钥时设置。请先核对来源。</p>
-   <button type="button" class="btn small" data-v2="configure-update-source">配置可信更新源</button>
-  </details>
+function updatesView(){return vhead('更新中心','检查正式版、查看更新摘要，或前往 GitHub 手动下载。')+
+ `<div class="up-grid" data-update-view-root>
+ <section class="panel panel-pad up-overview">
+   <div class="up-current">
+     <span class="quick-icon">${icon('cube')}</span>
+     <div><h2>当前版本</h2><p id="update-build" class="help"></p></div>
+     <button type="button" class="btn primary" data-v2="check-update">${icon('refresh')}检查更新</button>
+   </div>
+   <div class="up-status-box">
+     <span id="update-status" role="status">尚未联网检查</span>
+     <span id="update-checked"></span>
+   </div>
+   <p class="help" id="update-info" data-no-loading-normalize>正在读取本地版本…</p>
+   <div class="up-release">
+     <div class="panel-head"><h3 id="update-notes-title">更新摘要</h3>
+       <button class="btn small" type="button" data-v2="release-page">GitHub 发布页 ${icon('arrow')}</button>
+     </div>
+     <p class="help" data-update-empty>检查更新后，这里会显示最新正式版的主要变化。</p>
+     <ul data-release-notes hidden></ul>
+     <div class="up-retry" hidden data-update-copy><span>无法打开浏览器</span><a href="https://github.com/dszwamn/CraftWorldModifier/releases/latest" data-v2="release-page">https://github.com/dszwamn/CraftWorldModifier/releases/latest</a></div>
+   </div>
  </section>
- <section class="panel panel-pad"><div data-update-installation>
-  <div class="panel-head"><h2>${icon('shield')}下载与安装</h2><span class="tag" id="update-trust"></span></div>
-  <p id="update-package-status" class="help" role="status"></p>
-  <div id="update-package-actions" class="inline-buttons">
-   <button type="button" class="btn soft" data-v2="stage-update" disabled>下载并校验</button>
-   <button type="button" class="btn" data-v2="apply-staged-update" disabled>安装并重启</button>
-  </div>
-  <div class="inline-note">${icon('info')}下载后会校验签名和文件。安装前请先保存编辑，确认后工具才会重启。</div>
- </div></section></div>`}
+ <aside class="up-side">
+   <section class="panel panel-pad" data-update-installation>
+     <div class="panel-head"><h2>${icon('shield')}下载与安装</h2><span class="tag" id="update-trust"></span></div>
+     <p id="update-package-status" class="help" role="status"></p>
+     <div id="update-package-actions" class="inline-buttons">
+       <button type="button" class="btn primary" data-v2="update-now" hidden>一键更新</button>
+       <button type="button" class="btn soft" data-v2="stage-update" disabled>下载并校验</button>
+       <button type="button" class="btn" data-v2="apply-staged-update" disabled>应用并重启</button>
+     </div>
+     <p class="help up-hint">只在确认后替换程序。安装前会再次校验签名和文件内容。</p>
+   </section>
+   <section class="panel panel-pad up-settings">
+     <div class="up-auto"><label for="update-auto">启动时检查更新</label>
+       <label class="up-toggle"><input type="checkbox" role="switch" id="update-auto" aria-label="启动时检查更新"><span></span></label>
+     </div>
+     <p class="help">仅在后台查询版本，发现新版时在顶部提醒。</p>
+     <div class="detail-key"><span>更新来源</span><b id="update-channel"></b></div>
+     <details class="update-source-options"><summary>高级设置</summary>
+       <p class="help">默认使用项目内置的发布公钥。使用自定义更新源前，请自行确认地址和公钥。</p>
+       <div class="inline-buttons"><button type="button" class="btn small" data-v2="configure-update-source">配置可信更新源</button>
+         <button type="button" class="btn small" data-v2="reset-update-source">恢复默认</button></div>
+     </details>
+   </section>
+ </aside></div>`}
 function baseWorld(){return oldRenderers.world()}
 function v2Router(){
  if(state.page==='features')return featuresView();

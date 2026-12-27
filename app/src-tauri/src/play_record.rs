@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 mod pet_world;
-pub(crate) use pet_world::{scene_looks, SavedLook};
+pub(crate) use pet_world::{saved_fauna_hint, scene_looks, SavedLook};
 
 type Result<T> = std::result::Result<T, String>;
 

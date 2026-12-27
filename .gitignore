@@ -18,3 +18,10 @@ __pycache__/
 /config/
 /release/
 /app/tests/output*/
+
+# Local publisher secrets must never be included in source archives.
+*.dpapi
+*.key
+*.pfx
+*.p12
+*.pem

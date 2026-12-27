@@ -5,6 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod placement;
+pub(crate) mod animals;
 mod dispatch;
 pub(crate) use dispatch::run_dismantle_step;
 pub(crate) use dispatch::{apply_gate_step,check_item_update,load_room,place_world_item,run_ingredient_step,run_skill_step};
@@ -760,21 +761,24 @@ fn current_pet_identity(
     {
         return None;
     }
-    pet_type(process, address).filter(|kind| !imp || kind == "imp_pet")
+    let kind=registered_name(process,address)?;
+    (animals::companion(&kind) && imp==(kind=="imp_pet")).then_some(kind)
 }
 
-fn active_pet_addresses_current_build(
-    process: &mut ctw_memory::LiveProcess,
-) -> Result<(HashSet<u32>, u32), String> {
-    let base = process.base;
-    let dims = super::map_dimensions(process, base)?;
-    let layout = ctw_game::read_layout::ReadLayout::for_build(process.read_only_build());
-    let creatures = manager_members(
+// Both the world registry and the active list must contain the individual.
+// Shared read-only directory. The pet-specific checks below stay unchanged.
+fn creature_registry(process: &ctw_memory::LiveProcess) -> Result<HashSet<u32>, String> {
+    manager_members(
         process,
         STEAM_27594712_MONSTERS_MANAGER_RVA,
         STEAM_27594712_MONSTERS_BEGIN,
         STEAM_27594712_MONSTERS_END,
-    )?;
+    )
+}
+
+fn registered_actors(process: &ctw_memory::LiveProcess) -> Result<(HashSet<u32>, u32), String> {
+    let layout = ctw_game::read_layout::ReadLayout::for_build(process.read_only_build());
+    let creatures = creature_registry(process)?;
     let components = manager_members(process, layout.enemies, ENEMY_BEGIN, ENEMY_END)?;
     let addresses = creatures
         .iter()
@@ -783,7 +787,20 @@ fn active_pet_addresses_current_build(
             address
                 .checked_add(PET_COMPONENT_OFFSET)
                 .is_some_and(|c| components.contains(&c))
-                && current_pet_identity(process, *address, dims.1).is_some()
+        })
+        .collect();
+    Ok((addresses, creatures.len() as u32))
+}
+
+fn active_pet_addresses_current_build(
+    process: &mut ctw_memory::LiveProcess,
+) -> Result<(HashSet<u32>, u32), String> {
+    let base = process.base;
+    let dims = super::map_dimensions(process, base)?;
+    let (active, count) = registered_actors(process)?;
+    let addresses = active.into_iter()
+        .filter(|address| {
+            current_pet_identity(process, *address, dims.1).is_some()
                 && lifecycle::not_leaving(process, *address)
                 && verified_pet_health(process, *address).is_some_and(|(current, _)| current > 0.)
         })
@@ -791,7 +808,7 @@ fn active_pet_addresses_current_build(
     if !super::map_source_unchanged(process, base, dims) {
         return Err("读取宠物时世界已切换，请刷新".into());
     }
-    Ok((addresses, creatures.len() as u32))
+    Ok((addresses, count))
 }
 
 fn verified_pet_health(process: &ctw_memory::LiveProcess, address: u32) -> Option<(f32, f32)> {
@@ -849,10 +866,35 @@ fn rounded(value: f32) -> f64 {
     (f64::from(value) * 100.).round() / 100.
 }
 
-fn pet_type(process: &mut ctw_memory::LiveProcess, address: u32) -> Option<String> {
+fn registered_name(process: &mut ctw_memory::LiveProcess, address: u32) -> Option<String> {
     let type_address = checked_address(address, PET_TYPE_OFFSET, "宠物类型").ok()?;
     let value = read_sso(process, type_address)?.trim().to_lowercase();
+    Some(value)
+}
+
+fn pet_type(process: &mut ctw_memory::LiveProcess, address: u32) -> Option<String> {
+    let value = registered_name(process, address)?;
     PET_TYPES.contains(&value.as_str()).then_some(value)
+}
+
+fn registered_location(process: &ctw_memory::LiveProcess, address: u32, dims: super::MapDimensions)
+    -> Option<(i32, i32, f32, f32, f32, f32)> {
+        for _ in 0..2 {
+            let Some(transform) = read_u32(process, address.checked_add(PET_TRANSFORM_OFFSET)?)
+                .filter(|p| valid_pointer(*p))
+            else {
+                break;
+            };
+            let col = read_i32(process, address.checked_add(PET_CELL_X)?)?;
+            let line = read_i32(process, address.checked_add(PET_CELL_Y)?)?;
+            let x = read_f32(process, transform.checked_add(TRANSFORM_X_OFFSET)?)?;
+            let y = read_f32(process, transform.checked_add(TRANSFORM_Y_OFFSET)?)?;
+            let Some((world_x, world_y)) = pet_position(dims, (col, line), (x, y)) else {
+                continue;
+            };
+            return Some((col, line, x, y, world_x, world_y));
+        }
+    None
 }
 
 fn pet_row(process: &mut ctw_memory::LiveProcess, address: u32) -> Option<Value> {
@@ -903,19 +945,7 @@ fn pet_row(process: &mut ctw_memory::LiveProcess, address: u32) -> Option<Value>
     }
     row["explored"] = Value::Null;
     if let Some(dims) = dims {
-        for _ in 0..2 {
-            let Some(transform) = read_u32(process, address.checked_add(PET_TRANSFORM_OFFSET)?)
-                .filter(|p| valid_pointer(*p))
-            else {
-                break;
-            };
-            let col = read_i32(process, address.checked_add(PET_CELL_X)?)?;
-            let line = read_i32(process, address.checked_add(PET_CELL_Y)?)?;
-            let x = read_f32(process, transform.checked_add(TRANSFORM_X_OFFSET)?)?;
-            let y = read_f32(process, transform.checked_add(TRANSFORM_Y_OFFSET)?)?;
-            let Some((world_x, world_y)) = pet_position(dims, (col, line), (x, y)) else {
-                continue;
-            };
+        if let Some((col, line, x, y, world_x, world_y)) = registered_location(process, address, dims) {
             row["x"] = json!(rounded(x));
             row["y"] = json!(rounded(y));
             row["world_x"] = json!(rounded(world_x));
@@ -925,7 +955,6 @@ fn pet_row(process: &mut ctw_memory::LiveProcess, address: u32) -> Option<Value>
             row["map_row"] = json!(line);
             row["map_coords_state"] = json!("verified");
             row["explored"] = json!(explored_cell(process, dims, col, line));
-            break;
         }
     }
     if current && lifecycle::serial_for(process,address,dims?.1)!=serial { return None; }
@@ -1664,6 +1693,17 @@ fn direct_pet_patch(site: u32, cave: u32, original: &[u8]) -> Result<Vec<u8>, St
     Ok(patch)
 }
 
+pub(super) fn resolve_creature_position(p:&mut ctw_memory::LiveProcess,target:Option<PetCell>,water:bool)
+->Result<(i32,i32,&'static str),String>{
+    if !water {return resolve_spawn_point(p,target);}
+    let cell=target.ok_or("请在水域选点")?;
+    if p.read_only_build()!=Some(ctw_memory::STEAM_27594712) {return Err("本版本无法核实水域".into());}
+    let base=p.base;
+    let dims=super::map_dimensions(p,base)?;
+    cell.validate_pool(p,dims)?;
+    Ok((cell.col,cell.row,"pool"))
+}
+
 fn resolve_spawn_point(
     process: &mut ctw_memory::LiveProcess,
     target: Option<PetCell>,
@@ -1703,6 +1743,11 @@ fn current_pet_spawn_point(
 
 fn direct_pet_payload(kind: &str, x: i32, y: i32) -> Result<[u8; 0x100], String> {
     let kind = normalize_pet_type(kind)?;
+    pack_named_creature(&kind, x, y)
+}
+
+// Only the validated pet name or a typed ground animal can reach this serializer.
+fn pack_named_creature(kind: &str, x: i32, y: i32) -> Result<[u8; 0x100], String> {
     if kind.len() > 15 || x < 0 || y < 0 {
         return Err("宠物类型或出生点坐标无效".into());
     }
@@ -1752,6 +1797,32 @@ fn spawn_one_current_direct(
     refill: Option<&replenish::Order>,
 ) -> Result<Value, SpawnFailure> {
     let kind = normalize_pet_type(kind)?;
+    spawn_selected_current(process, Subject::Pet(&kind), expected, target, refill)
+}
+
+enum Subject<'a> {
+    Pet(&'a str),
+    Animal(animals::Species, Option<animals::Guest>),
+}
+
+fn spawn_selected_current(
+    process: &mut ctw_memory::LiveProcess,
+    subject: Subject<'_>,
+    expected: Option<&PetSession>,
+    target: Option<PetCell>,
+    refill: Option<&replenish::Order>,
+) -> Result<Value, SpawnFailure> {
+    let kind = match subject {
+        Subject::Pet(name) => name,
+        Subject::Animal(species, _) => {
+            if process.read_only_build() != Some(ctw_memory::STEAM_27594712)
+                || expected.is_none() || target.is_none() || refill.is_some()
+            {
+                return Err("每只生物都需要本局已验证的地图落点".into());
+            }
+            species.id()
+        }
+    };
     let session = writable_pet_session(process)?;
     if expected.is_some_and(|previous| previous != &session) {
         return Err("生成前世界已切换，请刷新宠物列表".into());
@@ -1814,15 +1885,38 @@ fn spawn_one_current_direct(
     if process.read_bytes(factory, prefix.len()).ok().as_deref() != Some(prefix) {
         return Err("游戏原生宠物创建入口字节不匹配".into());
     }
-    let (x, y, spawn_source) = resolve_spawn_point(process, target)?;
-    let payload = direct_pet_payload(&kind, x, y)?;
-    let (before, _) = active_pet_addresses(process)?;
+    let (x, y, spawn_source) = match subject {
+        Subject::Animal(s, g) if s.needs_site() => animals::verify_site(process, s, g, target)?,
+        Subject::Animal(s, _) => resolve_creature_position(process, target, s.wet())?,
+        Subject::Pet(_) => resolve_creature_position(process, target, false)?,
+    };
+    let (payload, before, animal, name) = match subject {
+        Subject::Pet(_) => (
+            direct_pet_payload(kind, x, y)?,
+            active_pet_addresses(process)?.0,
+            None,
+            None,
+        ),
+        Subject::Animal(species, expected_guest) => {
+            let cell = target.ok_or("请选择动物落点")?;
+            let baseline = animals::preflight(process, &session, species, cell)?;
+            if baseline.guest != expected_guest {
+                return Err("本次选点的世界生物配置已变化，请重新核对".into());
+            }
+            let (payload, name) = dispatch::creature_argument(species, x, y, baseline.name_scope)?;
+            (payload, HashSet::new(), Some(baseline), name)
+        }
+    };
     let (status,address) = dispatch::submit(
         process,&session,daytime,&mut pending,site,original,payload,
-        dispatch::Order::Pet{manager_slot,manager,factory,prefix,target,position:(x,y,spawn_source),refill}
+        dispatch::Order::Pet{manager_slot,manager,factory,prefix,target,position:(x,y,spawn_source),refill,name,
+            kind:animal.as_ref().map(|b|b.subject()),guest:animal.as_ref().and_then(|b|b.guest)}
     )?;
     drop(pending);
     drop(_queue_lock);
+    if let Some(baseline) = animal {
+        return animals::confirm(process, &session, baseline, status == 1, address, daytime);
+    }
     if status != 1 || !valid_pointer(address) || before.contains(&address) {
         return Err(SpawnFailure::submitted(
             "未确认新增宠物，请刷新列表，不会自动重试",
@@ -1839,7 +1933,7 @@ fn spawn_one_current_direct(
             .ok()
             .filter(|(active, _)| active.contains(&address))
             .and_then(|_| pet_row(process, address))
-            .filter(|row| verified_new_pet(row, &before, address, &kind, (x, y)))
+            .filter(|row| verified_new_pet(row, &before, address, kind, (x, y)))
         {
             if let Some(now) = pet_clock(process, daytime) {
                 let serial = row["serial"].as_u64();

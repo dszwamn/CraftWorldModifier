@@ -127,6 +127,110 @@ pub(crate) struct SavedLook {
     pub region_known: bool,
 }
 
+/// Read only the fauna key of a supported, terrain-matched save. Never use
+/// the slot browser's "latest" entry or interpret stored text as a path.
+/// This is a negative filter, not a species definition or a write capability.
+pub(crate) fn saved_fauna_hint(
+    p: &mut ctw_memory::LiveProcess,
+    dims: crate::MapDimensions,
+    layers: &runtime_checks::Layers,
+) -> Option<String> {
+    let base = p.base;
+    let root = profile_root().ok()?;
+    let profile = Profile::read(p, base).ok()?;
+    let file = profile.file(&root).ok()?;
+    let raw = file.bytes().ok()?;
+    let key = header_fauna(&raw)?;
+    let map = decode(&raw).ok()?;
+    if (map.width, map.height) != (dims.2 as usize, dims.3 as usize)
+        || !terrain_matches(&map, &layers.front, &layers.w2)
+        || profile.file(&root).ok()? != file
+        || file.bytes().ok()? != raw
+        || !map_source_unchanged(p, base, dims)
+        || Profile::read(p, base).ok()? != profile
+    {
+        return None;
+    }
+    Some(key.to_owned())
+}
+
+fn header_fauna(raw: &[u8]) -> Option<&str> {
+    fn string<'a>(rest: &mut &'a [u8]) -> Option<&'a str> {
+        let length = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        if !(1..=256).contains(&length) {
+            return None;
+        }
+        let field = rest.get(4..4 + length)?.strip_suffix(&[0])?;
+        if field.contains(&0) {
+            return None;
+        }
+        *rest = rest.get(4 + length..)?;
+        std::str::from_utf8(field).ok()
+    }
+    let fixed = match u32::from_le_bytes(raw.get(..4)?.try_into().ok()?) {
+        0x277 => 170,
+        0x26d => 174,
+        _ => return None,
+    };
+    let mut data = raw.get(12..)?;
+    let level = string(&mut data)?;
+    if !level.ends_with(".xml") {
+        return None;
+    }
+    data = data.get(fixed..)?;
+    // Planet, generation template, size, climate, landscape, humidity,
+    // localized display title, fauna. These often differ in custom worlds.
+    for _ in 0..7 {
+        string(&mut data)?;
+    }
+    let key = string(&mut data)?;
+    (!key.is_empty()
+        && key.len() <= 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+    .then_some(key)
+}
+
+#[test]
+fn fauna_uses_the_length_prefixed_field_not_the_slot_description() {
+    for (version, padding) in [(0x277u32, 170), (0x26d, 174)] {
+        let text = |s: &str| {
+            let mut v = ((s.len() + 1) as u32).to_le_bytes().to_vec();
+            v.extend_from_slice(s.as_bytes());
+            v.push(0);
+            v
+        };
+        let mut data = version.to_le_bytes().to_vec();
+        data.extend_from_slice(&[0; 8]);
+        data.extend(text("mods/pack/levels/insane_cold.xml"));
+        data.resize(data.len() + padding, 0);
+        for s in [
+            "usual_medium",
+            "usual_medium",
+            "small",
+            "normal",
+            "hills",
+            "normal",
+            "原始森林",
+        ] {
+            data.extend(text(s));
+        }
+        for bad in ["", "bad/id", "ALL", "normal\0all", "../../snow"] {
+            let mut sample = data.clone();
+            sample.extend(text(bad));
+            assert!(header_fauna(&sample).is_none());
+        }
+        data.extend(text("insane_cold"));
+        assert_eq!(header_fauna(&data), Some("insane_cold"));
+        for i in 0..data.len() {
+            assert!(header_fauna(&data[..i]).is_none());
+        }
+        data[0] = 0;
+        assert!(header_fauna(&data).is_none());
+    }
+}
+
 fn tower_region(raw: &[u8]) -> Option<u8> {
     // A fixed header field in the two vanilla levels. Never use a string
     // from the save as a path, or infer the biome from a few snow blocks.

@@ -70,6 +70,7 @@ pub(crate) struct ItemPlacement<'a> {
     world_slot: u32,
     factory: u32,
     room: Option<&'a crate::structure_sites::generation::Fixture>,
+    recruitment: Option<&'a recruitment::Site>,
 }
 
 impl<'a> ItemPlacement<'a> {
@@ -82,6 +83,25 @@ impl<'a> ItemPlacement<'a> {
     ) -> Checked<Self> {
         check_single(before, id)?;
         Self::from_definition(p, before, id, col, row, None)
+    }
+
+    // Separate one-shot authority. Hero statues never enter the generic
+    // object palette, copy, batch, or removal policies.
+    pub(super) fn recruit(
+        p: &mut LiveProcess,
+        before: &'a WorldSnapshot,
+        site: &'a recruitment::Site,
+    ) -> Checked<Self> {
+        let mut request = Self::from_definition(
+            p,
+            before,
+            site.statue_id(),
+            site.cell.col,
+            site.cell.row,
+            None,
+        )?;
+        request.recruitment = Some(site);
+        Ok(request)
     }
 
     // Only an anchor issued by a freshly validated structure layout may
@@ -149,7 +169,22 @@ impl<'a> ItemPlacement<'a> {
             world_slot,
             factory,
             room,
+            recruitment: None,
         })
+    }
+
+    // Keep the same visibility rules from preview to receipt, including
+    // hidden room anchors when checking a hero site.
+    pub(super) fn snapshot(
+        &self,
+        p: &mut LiveProcess,
+        dim: MapDimensions,
+    ) -> Checked<WorldSnapshot> {
+        if self.recruitment.is_some() {
+            recruitment::clear_world(p, dim)
+        } else {
+            world_snapshot_for(p, dim, self.room.is_some())
+        }
     }
 
     // Re-read after the queue lock has been obtained and while the simulation
@@ -167,8 +202,14 @@ impl<'a> ItemPlacement<'a> {
         {
             return Err(SWITCHED.into());
         }
-        let now = world_snapshot_for(p, dim, self.room.is_some())?;
+        let now = self.snapshot(p, dim)?;
         validate_spawn_state(self.before, &now, &[])?;
+        if let Some(site) = self.recruitment {
+            if (self.id, self.col, self.row) != (site.statue_id(), site.cell.col, site.cell.row) {
+                return Err("本次英雄和雕像不匹配".into());
+            }
+            site.recheck(p, &now)?;
+        }
         if Self::cell(p, dim, &now, self.col, self.row, self.room)? != self.original
             || landing(p, dim, &now, self.id, self.col, self.row)? != self.path
         {

@@ -35,6 +35,8 @@ mod pandora_file;
 mod pandora_queue;
 mod pandora_timer;
 mod pets;
+#[cfg(windows)]
+mod single_instance;
 mod population_plan;
 mod portal_activation;
 mod portal_director;
@@ -6345,8 +6347,8 @@ fn get_creature_list() -> serde_json::Value {
         match ctw_game::Game::new(&mut process, base).scan_creatures() {
             Ok((rows, unknown)) => {
                 unknown_count = Some(unknown);
-                let rows = rows
-                    .into_iter()
+                let mut named: Vec<serde_json::Value> = rows
+                    .iter()
                     .map(|row| {
                         serde_json::json!({
                             "entry": format!("0x{:X}",row.entry),
@@ -6357,11 +6359,12 @@ fn get_creature_list() -> serde_json::Value {
                             "editable": row.editable,
                             "x": row.position.map(|p| p.x), "y": row.position.map(|p| p.y),
                             "col": row.position.map(|p| p.col), "row": row.position.map(|p| p.row),
-                            "creature_token": ctw_game::creatures::creature_token(&row),
+                            "creature_token": ctw_game::creatures::creature_token(row),
                         })
                     })
                     .collect();
-                (serde_json::Value::Array(rows), serde_json::Value::Null)
+                pets::animals::named_roster(&mut process, &rows, &mut named);
+                (serde_json::Value::Array(named), serde_json::Value::Null)
             }
             Err(error) => (serde_json::Value::Null, serde_json::Value::String(error)),
         };
@@ -14402,6 +14405,9 @@ fn read_items() -> ItemScan {
 
 #[derive(Serialize)]
 struct DwarfRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hero: Option<serde_json::Value>,
+    max_satiety: f32,
     index: i32,
     address: String,
     /// 本地显示名优先，没有就用游戏原生名
@@ -14507,6 +14513,8 @@ fn read_dwarves_from(process: &mut ctw_memory::LiveProcess) -> DwarfScan {
                 .rows
                 .into_iter()
                 .map(|dwarf| DwarfRow {
+                    hero: dwarf.hero.map(|v|serde_json::json!({"id":v.id,"serial":v.serial,"title":v.title})),
+                    max_satiety: dwarf.max_satiety,
                     index: dwarf.index,
                     address: format!("0x{:X}", dwarf.address),
                     name: dwarf.name.clone(),
@@ -14740,23 +14748,28 @@ fn toggle_maximize_window(window: tauri::Window) -> Result<bool, String> {
     Ok(!maximized)
 }
 
-/// Always open the project's public homepage. WebView input cannot choose a URL.
+/// These commands use fixed project URLs, never a URL supplied by the WebView.
 #[tauri::command]
-fn open_project_repository() -> Result<(), String> {
+fn open_project_repository() -> Result<(),String> {
+    open_project_page("https://github.com/dszwamn/CraftWorldModifier")
+}
+
+#[tauri::command]
+fn open_project_releases() -> Result<(),String> {
+    open_project_page("https://github.com/dszwamn/CraftWorldModifier/releases/latest")
+}
+
+fn open_project_page(url: &'static str) -> Result<(),String> {
     #[cfg(windows)]
     {
-        use windows::core::{w, PCWSTR};
+        use windows::core::{w, HSTRING, PCWSTR};
         use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-        // SAFETY: the verb and the only allowed URL are both static, NUL-terminated strings.
-        let result = unsafe {
-            ShellExecuteW(None, w!("open"), w!("https://github.com/dszwamn/CraftWorldModifier"),
-                PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
-        };
-        if result.0 as usize > 32 {
-            return Ok(());
-        }
+        let address=HSTRING::from(url);
+        // SAFETY: both supported targets above are static HTTPS links.
+        let result=unsafe {ShellExecuteW(None,w!("open"),&address,PCWSTR::null(),PCWSTR::null(),SW_SHOWNORMAL)};
+        if result.0 as usize > 32 {return Ok(());}
     }
-    Err("无法打开默认浏览器，请复制仓库地址。".into())
+    Err("无法打开默认浏览器，请复制项目地址。".into())
 }
 
 #[tauri::command]
@@ -14934,7 +14947,7 @@ fn set_resource_visibility(
 // 每条 4 字节指针。标准生物健康在「完整对象」+0x190/+0x1C0（SecureFloat），
 // 熊/树人/兽人首领/巨魔是子对象，健康在 entry-0x44/-0x40（普通 float）。
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreatureSelection {
     entry: String,
@@ -14947,7 +14960,7 @@ struct CreatureSelection {
 
 #[derive(Debug, Clone)]
 struct PreparedCreatureTarget {
-    entry: u32,
+    entry: String,
     hp_addr: u32,
     secure: bool,
     // 只保存实际会变动的字节。第二份生命写入失败时也能恢复第一份。
@@ -15029,7 +15042,15 @@ fn set_creature_health_batch(
         }
     };
     let base = process.base;
-    commit_creature_batch(&mut process, base, &owner, &creatures, |p| owner.check(p))
+    let registry = if creatures.iter().any(|row| row.entry.starts_with("observed-")) {
+        match pets::animals::batch_roster(&mut process) {
+            Ok(rows) => rows,
+            Err(error) => return serde_json::json!({"ok":false,"error":error,"rolled_back":true}),
+        }
+    } else {
+        Default::default()
+    };
+    commit_creature_batch(&mut process, base, &owner, &creatures, &registry, |p| owner.check(p))
 }
 
 // 正式入口在同一暂停帧内完成两次本局检查、身份扫描、快照和写后核对。
@@ -15039,6 +15060,7 @@ fn commit_creature_batch<M: ctw_memory::MemorySource>(
     base: u32,
     owner: &world_session::World,
     creatures: &[CreatureSelection],
+    registry: &pets::animals::RegistryTargets,
     check: impl Fn(&mut M) -> Result<(), String>,
 ) -> serde_json::Value {
     if let Err(error) = check(process) {
@@ -15055,6 +15077,28 @@ fn commit_creature_batch<M: ctw_memory::MemorySource>(
     let by_entry: std::collections::HashMap<_, _> =
         current_rows.iter().map(|row| (row.entry, row)).collect();
     for selected in creatures {
+        if selected.entry.starts_with("observed-") {
+            let Some(member) = registry.get(&selected.entry).filter(|m| &m.pick == selected) else {
+                return serde_json::json!({"ok":false,"error":"生物不在本局名单中或身份已变化，请刷新列表","rolled_back":true});
+            };
+            let hp_addr = member.hp_addr;
+            if !matches!(selected.category.as_str(), "monster" | "other")
+                || !health_addresses.insert(hp_addr)
+                || !game.read_secure_float(hp_addr, 0., 10_000., 0.05).is_some_and(|v| v > 0.)
+            {
+                return serde_json::json!({"ok":false,"error":"目标重复或生命值已变化，请刷新列表","rolled_back":true});
+            }
+            let Some(before_bytes) = game.peek_bytes(hp_addr, 8) else {
+                return serde_json::json!({"ok":false,"error":"无法保存生命快照，未执行","rolled_back":true});
+            };
+            targets.push(PreparedCreatureTarget {
+                entry: selected.entry.clone(),
+                hp_addr,
+                secure: true,
+                before_bytes,
+            });
+            continue;
+        }
         let entry = match parse_creature_address(&selected.entry, "条目") {
             Ok(value) => value,
             Err(error) => {
@@ -15106,7 +15150,7 @@ fn commit_creature_batch<M: ctw_memory::MemorySource>(
             return serde_json::json!({"ok":false,"error":"无法保存生命快照，未执行","rolled_back":true});
         };
         targets.push(PreparedCreatureTarget {
-            entry,
+            entry: format!("0x{entry:X}"),
             hp_addr,
             secure,
             before_bytes,
@@ -15121,7 +15165,7 @@ fn commit_creature_batch<M: ctw_memory::MemorySource>(
         };
         if !written {
             let rolled_back = restore_creature_targets(&mut game, &targets[..=index]);
-            return serde_json::json!({"ok": false, "zeros": 0, "failures": [{"entry": format!("0x{:X}", target.entry), "error": "写入失败"}], "rolled_back": rolled_back});
+            return serde_json::json!({"ok": false, "zeros": 0, "failures": [{"entry": target.entry, "error": "写入失败"}], "rolled_back": rolled_back});
         }
     }
     for target in &targets {
@@ -15133,7 +15177,7 @@ fn commit_creature_batch<M: ctw_memory::MemorySource>(
         };
         if !verified {
             let rolled_back = restore_creature_targets(&mut game, &targets);
-            return serde_json::json!({"ok": false, "zeros": 0, "failures": [{"entry": format!("0x{:X}", target.entry), "error": "读回不一致"}], "rolled_back": rolled_back});
+            return serde_json::json!({"ok": false, "zeros": 0, "failures": [{"entry": target.entry, "error": "读回不一致"}], "rolled_back": rolled_back});
         }
     }
     drop(game);
@@ -16079,6 +16123,9 @@ fn desktop_builder() -> tauri::Builder<tauri::Wry> {
         pets::get_pet_spawn_map,
         pets::spawn_direct_pet,
         pets::spawn_direct_pets,
+        pets::animals::get_ground_animal_map,
+        pets::animals::preview_ground_animal,
+        pets::animals::spawn_ground_animal,
         pets::set_pet_replenish,
         pets::get_pet_limit_state,
         pets::set_pet_limit_override,
@@ -16295,8 +16342,11 @@ fn desktop_builder() -> tauri::Builder<tauri::Wry> {
         room_history::generation::read_room_generation,
         room_history::generation::review_room_follow_up,
         updates::get_update_info,
+        updates::update_window_ready,
         updates::check_for_update,
         updates::save_update_source_config,
+        updates::reset_update_source,
+        open_project_releases,
         updates::stage_update,
         updates::apply_staged_update,
         special_entities::spawn_special_entity,
@@ -16411,10 +16461,32 @@ fn main() {
     }
     // The updater is headless. Only interactive launches need WebView2.
     #[cfg(windows)]
+    let instance = match single_instance::Owner::acquire() {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("无法确认工具箱实例: {error}");
+            return;
+        }
+    };
+    #[cfg(windows)]
     if !webview_runtime::ensure() {
         return;
     }
-    let app = match desktop_builder().build(tauri::generate_context!()) {
+    let mut context = tauri::generate_context!();
+    match updates::prepare_window() {
+        Ok(true) => {
+            for window in &mut context.config_mut().app.windows {
+                window.visible = false;
+            }
+        }
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("更新启动失败: {error}");
+            return;
+        }
+    }
+    let app = match desktop_builder().build(context) {
         Ok(app) => app,
         Err(error) => {
             eprintln!("启动失败: {error}");
@@ -16423,6 +16495,8 @@ fn main() {
             return;
         }
     };
+    #[cfg(windows)]
+    instance.listen(app.handle().clone());
     app.run(|_, event| {
         if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
             world_effects::visibility::on_exit();

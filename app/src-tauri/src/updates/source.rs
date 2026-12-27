@@ -1,18 +1,11 @@
-//! Update source configuration and bounded HTTPS fetching.
-//!
-//! The repository deliberately contains no release key. A maintainer supplies
-//! the real Ed25519 public key in the local source configuration before a
-//! package can be staged.
+//! Trusted update settings. Only the built-in repository inherits the publisher
+//! verification key. Custom feeds always require their own explicit key.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::os::windows::process::CommandExt;
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::path::{Path, PathBuf};
 
 const CONFIG_NAME: &str = "update_source.json";
-const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+const OFFICIAL_KEY: &str = include_str!("official-key.hex");
 const DEFAULT_CHANNEL: &str = "rust";
 const DEFAULT_TARGET: &str = "windows-x86_64";
 const DEFAULT_MANIFEST: &str = "ctw-app.manifest.json";
@@ -78,20 +71,33 @@ impl Source {
             .unwrap_or(DEFAULT_PACKAGE)
     }
 
-    pub fn configured(&self) -> bool {
+    pub fn official(&self) -> bool {
+        self.feed_url() == super::API_URL
+    }
+
+    pub fn builtin(&self) -> bool {
+        self.official() && self.config.public_key_hex.is_none() && self.path.is_some()
+    }
+
+    fn verification_key(&self) -> Option<&str> {
         self.config
             .public_key_hex
             .as_deref()
-            .is_some_and(|value| !value.trim().is_empty())
+            .or_else(|| self.builtin().then_some(OFFICIAL_KEY))
+    }
+
+    pub fn configured(&self) -> bool {
+        self.verification_key()
+            .is_some_and(|key| !key.trim().is_empty())
     }
 
     pub fn public_key(&self) -> Result<Vec<u8>, String> {
-        let value = self
-            .config
-            .public_key_hex
-            .as_deref()
-            .ok_or_else(|| "未配置更新签名公钥".to_string())?;
-        decode_hex(value.trim()).ok_or_else(|| "更新签名公钥必须是 64 个十六进制字符".to_string())
+        let key = self.verification_key().ok_or("未配置更新签名公钥")?;
+        let bytes = decode_hex(key.trim()).ok_or("更新签名公钥应为 64 个十六进制字符")?;
+        if bytes.len() != 32 {
+            return Err("更新签名公钥应为 32 字节".into());
+        }
+        Ok(bytes)
     }
 
     pub fn config_path_string(&self) -> Option<String> {
@@ -102,10 +108,12 @@ impl Source {
         let configured = self.configured();
         serde_json::json!({
             "configured": configured,
+            "builtin": self.builtin(),
+            "official_feed": self.official(),
             "config_path": self.config_path_string(),
             "channel": self.channel(),
             "target": self.target(),
-            "reason": if configured { "已读取本地可信公钥配置" } else { "尚未配置可信更新公钥，暂存和安装保持关闭" },
+            "reason": if self.builtin() {"使用内置发布公钥"} else if configured { "已读取本地可信公钥配置" } else { "尚未配置可信更新公钥，暂存和安装保持关闭" },
         })
     }
 
@@ -120,10 +128,12 @@ impl Source {
             ("程序资产名", self.package_name()),
         ] {
             if value.is_empty()
-                || value.contains('/')
-                || value.contains('\\')
+                || value.len() > 128
                 || value == "."
                 || value == ".."
+                || !value
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
             {
                 return Err(format!("{label}包含非法路径"));
             }
@@ -185,7 +195,7 @@ pub(super) fn save_at(path: PathBuf, mut config: UpdateSourceConfig) -> Result<S
         path: Some(path.clone()),
     };
     source.validate()?;
-    if !source.configured() {
+    if source.config.public_key_hex.is_none() || !source.configured() {
         return Err("必须填写可信 Ed25519 公钥，才能保存更新源配置".into());
     }
     let parent = path
@@ -211,57 +221,12 @@ pub(super) fn config_path() -> Option<PathBuf> {
     )
 }
 
-pub(super) fn read_json(url: &str) -> Result<Value, String> {
-    let bytes = read_bytes(url, MAX_RESPONSE, "发布信息")?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("发布信息格式无效：{error}"))
-}
-
-pub(super) fn read_bytes(url: &str, limit: usize, label: &str) -> Result<Vec<u8>, String> {
-    validate_https_url(url, label)?;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-$request = [Net.HttpWebRequest]::Create($env:CTW_UPDATE_URL)
-$request.AllowAutoRedirect = $true
-$request.MaximumAutomaticRedirections = 3
-$request.UserAgent = 'CraftWorldMod-Rust'
-$request.Timeout = 15000
-$request.ReadWriteTimeout = 15000
-$response = $request.GetResponse()
-try {
-  if ([int]$response.StatusCode -lt 200 -or [int]$response.StatusCode -ge 300) {
-    throw "HTTP status is not successful."
-  }
-  $stream = $response.GetResponseStream()
-  $buffer = New-Object byte[] 8192
-  $limit = [int64]$env:CTW_UPDATE_LIMIT
-  $total = 0
-  $output = [Console]::OpenStandardOutput()
-  while (($count = $stream.Read($buffer, 0, [Math]::Min($buffer.Length, $limit - $total + 1))) -gt 0) {
-    $total += $count
-    if ($total -gt $limit) { throw 'Response exceeds the size limit.' }
-    $output.Write($buffer, 0, $count)
-  }
-  $output.Flush()
-} finally {
-  $response.Dispose()
-}
-"#;
-    let output = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .env("CTW_UPDATE_URL", url)
-        .env("CTW_UPDATE_LIMIT", limit.to_string())
-        .output()
-        .map_err(|error| format!("启动{label}读取失败：{error}"))?;
-    if !output.status.success() {
-        return Err(format!("{label}读取失败，请检查 HTTPS 地址和网络连接"));
+pub(super) fn use_official() -> Result<(), String> {
+    let path = config_path().ok_or("无法确定更新配置目录")?;
+    if path.try_exists().map_err(|e| e.to_string())? {
+        super::replace_file(&path, b"{}\n")?;
     }
-    if output.stdout.len() > limit {
-        return Err(format!("{label}超过大小限制"));
-    }
-    Ok(output.stdout)
+    Ok(())
 }
 
 pub(super) fn asset(release: &Value, name: &str, feed_url: &str) -> Result<Asset, String> {
@@ -284,9 +249,26 @@ pub(super) fn asset(release: &Value, name: &str, feed_url: &str) -> Result<Asset
         .get("browser_download_url")
         .and_then(Value::as_str)
         .ok_or_else(|| format!("发布资产缺少下载地址：{name}"))?;
-    validate_https_url(url, "发布资产")?;
-    if url_host(url) != url_host(feed_url) {
-        return Err(format!("发布资产地址与更新源主机不一致：{name}"));
+    let file = super::http::https(url)?;
+    let feed = super::http::https(feed_url)?;
+    if feed_url == super::API_URL {
+        let tag = release
+            .get("tag_name")
+            .and_then(Value::as_str)
+            .ok_or("缺少发布标签")?;
+        super::stable_release_version(tag)?;
+        if url != super::feed::asset_url(tag, name) {
+            return Err(format!("下载地址不属于本仓库的对应版本：{name}"));
+        }
+    } else if file.origin() != feed.origin() {
+        return Err(format!("发布资产与自定义更新源不同源：{name}"));
+    }
+    if item
+        .get("state")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s != "uploaded")
+    {
+        return Err(format!("发布附件仍在上传：{name}"));
     }
     Ok(Asset {
         name: name.to_string(),
@@ -320,20 +302,9 @@ fn decode_hex(value: &str) -> Option<Vec<u8>> {
 }
 
 fn validate_https_url(url: &str, label: &str) -> Result<(), String> {
-    if !url.starts_with("https://") || url_host(url).is_none() {
-        return Err(format!("{label}必须使用 HTTPS 地址"));
-    }
-    Ok(())
-}
-
-fn url_host(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("https://")?;
-    let authority = rest.split('/').next()?;
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = host.split(':').next()?.trim();
-    (!host.is_empty() && !host.contains(char::is_whitespace)).then_some(host)
+    super::http::https(url)
+        .map(|_| ())
+        .map_err(|e| format!("{label}无效，{e}"))
 }
 
 #[cfg(test)]
@@ -395,9 +366,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_trust_root_is_explicit_and_does_not_enable_staging() {
+    fn custom_source_never_inherits_publishers_key() {
         let source = Source {
-            config: UpdateSourceConfig::default(),
+            config: UpdateSourceConfig {
+                feed_url: Some("https://updates.invalid/latest".into()),
+                ..Default::default()
+            },
             path: Some(PathBuf::from("C:/config/update_source.json")),
         };
         assert!(!source.configured());
@@ -407,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn trusted_key_and_asset_names_are_validated_without_shipping_a_key() {
+    fn trusted_key_and_asset_names_are_validated() {
         let source = Source {
             config: UpdateSourceConfig {
                 feed_url: Some("https://github.com/example/releases/latest".into()),

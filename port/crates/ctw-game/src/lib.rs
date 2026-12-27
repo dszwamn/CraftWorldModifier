@@ -15,6 +15,7 @@ mod gold_tests;
 mod vital_tests;
 
 pub mod names;
+pub mod hero;
 pub mod read_layout;
 
 pub mod cave;
@@ -1073,11 +1074,12 @@ impl<'a, M: MemorySource> Game<'a, M> {
         let mut snapshots = Vec::new();
         let mut changed = vec![Vec::new(); rows.len()];
         for (row, &(worker, x, y, hp, sat)) in rows.iter().enumerate() {
+            let sat_limit = self.satiety_limit(worker);
             for (value, label, limit, message) in [
                 (x, "X", 20000.0, "X 坐标必须在 0 ～ 20000 范围内"),
                 (y, "Y", 20000.0, "Y 坐标必须在 0 ～ 20000 范围内"),
                 (hp, "HP", 100000.0, "血量必须在 0 ～ 100000 范围内"),
-                (sat, "SAT", 10.0, "饱食度必须在 0 ～ 10 范围内"),
+                (sat, "SAT", sat_limit, "饱食度须在当前居民的上限内"),
             ] {
                 if value.is_some_and(|value| !value.is_finite() || !(0.0..=limit).contains(&value))
                 {
@@ -1106,7 +1108,7 @@ impl<'a, M: MemorySource> Game<'a, M> {
             {
                 return Err("写入前读取矮人生命值失败".to_string());
             }
-            if sat.is_some() && self.read_secure_float(sat_addr, 0.0, 10.01, 0.05).is_none() {
+            if sat.is_some() && self.read_secure_float(sat_addr, 0.0, sat_limit+0.01, 0.05).is_none() {
                 return Err("写入前读取矮人饱食度失败".to_string());
             }
             for (key, label, addr, target, len) in [
@@ -1729,6 +1731,8 @@ impl DwarfRoster {
 /// 一个活着的 Worker。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dwarf {
+    pub hero: Option<hero::Hero>,
+    pub max_satiety: f32,
     pub index: i32,
     pub address: u32,
     pub name: String,
@@ -1881,25 +1885,22 @@ impl<'a, M: MemorySource> Game<'a, M> {
                 continue;
             }
 
+            let hero = self.recruited_hero(worker);
+            let max_satiety = self.satiety_limit(worker);
+            let hp_ceiling = if hero.is_some() { 100_000. } else { 100. };
             let hp = self.read_secure_float(
                 worker.wrapping_add(dwarf_offsets::DWARF_HP_SECURE),
-                0.0,
-                100.0,
-                0.05,
+                0.0, hp_ceiling, 0.05,
             );
             let max_hp = self.read_secure_float(
                 worker.wrapping_add(dwarf_offsets::DWARF_MAX_HP_SECURE),
-                1.0,
-                100.0,
-                0.05,
+                1.0, hp_ceiling, 0.05,
             );
             let satiety = self.read_secure_float(
                 worker.wrapping_add(dwarf_offsets::DWARF_SAT_SECURE),
-                0.0,
-                10.01,
-                0.01,
+                0.0, max_satiety+0.01, 0.01,
             );
-            let name = self.dwarf_name(worker, gender);
+            let name = hero.map(|v|v.title.to_owned()).unwrap_or_else(||self.dwarf_name(worker, gender));
 
             // 原实现的判定：当前生命和上限都读到了，且 0 <= hp <= max_hp、max_hp > 0
             // 才算有效；否则整对作废（显示「—」），绝不拿 0 顶替。
@@ -1911,6 +1912,8 @@ impl<'a, M: MemorySource> Game<'a, M> {
             };
 
             roster.rows.push(Dwarf {
+                hero,
+                max_satiety,
                 index: i as i32,
                 address: worker,
                 name,

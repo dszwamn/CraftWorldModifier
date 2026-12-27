@@ -11,7 +11,7 @@ mod runtime;
 mod source;
 mod stones;
 pub(super) use receipt::run;
-pub(crate) use runtime::{RoomCall, RoomInputs};
+pub(crate) use runtime::{creature_name_scope, RoomCall, RoomInputs};
 #[cfg(test)]
 mod tests;
 

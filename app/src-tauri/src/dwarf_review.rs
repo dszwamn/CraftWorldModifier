@@ -225,6 +225,8 @@ mod tests {
     use super::*;
     fn worker(name: &str, a: u32) -> Dwarf {
         Dwarf {
+            hero: None,
+            max_satiety: 10.,
             index: 1,
             address: a,
             name: name.into(),

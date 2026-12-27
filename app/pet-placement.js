@@ -2,24 +2,25 @@
 (() => {
   'use strict';
   const reason = {
-    '?':'这里尚未探索', '#':'这里有方块或物件', '~':'这里有积水', '.':'脚下没有确认可站立的地面',
+    '@':'这里靠近生物、居民或主门', '-':'脚下不是稳定干燥的地面', '?':'这里尚未探索', '#':'这里有方块或物件', '~':'这里有积水', '.':'脚下没有确认可站立的地面',
     '^':'头顶需要一格干燥的空位', '!':'这里太靠近地图边缘', '+':'地形合适，请留意附近敌人'
   };
-  const colors = {'?':'#10161c','#':'#87694f','~':'#378cbe','.':'#243542','^':'#30434f','!':'#151e25','+':'#70e3af'};
-  function mount(host, map, gate, target, onChoose) {
+  const colors = {'@':'#627580','-':'#394650','?':'#10161c','#':'#87694f','~':'#378cbe','.':'#243542','^':'#30434f','!':'#151e25','+':'#70e3af'};
+  function mount(host, map, gate, target, onChoose, options={}) {
+    const animal=options.animal===true;
     const {width:w,height:h,terrain,available}=map;
     if (!Number.isInteger(w) || !Number.isInteger(h) || w<1 || h<1 || w*h>200000 ||
-        typeof terrain!=='string' || terrain.length!==w*h || /[^?#~.^!+]/.test(terrain)) {
+        typeof terrain!=='string' || terrain.length!==w*h || /[^?#~.^!+@-]/.test(terrain)) {
       throw Error('地图数据不完整，请重新选点');
     }
     host.innerHTML=`
       <div class="pet-map-toolbar">
-        <div class="pet-map-legend"><span>可选地面 <b>${Number(available)}</b></span><span>主传送门</span></div>
+        <div class="pet-map-legend"><span>${animal?'候选地面':'可选地面'} <b>${Number(available)}</b></span>${gate?'<span>主传送门</span>':''}</div>
         <div class="pet-map-zoom"><button class="btn small" type="button" data-zoom="out" aria-label="缩小">−</button>
           <button class="btn small" type="button" data-zoom="reset">全图</button>
           <button class="btn small" type="button" data-zoom="in" aria-label="放大">＋</button></div>
       </div>
-      <canvas id="pet-map-canvas" aria-label="选择宠物出生点，也可在下方输入地图坐标"></canvas>
+      <canvas id="pet-map-canvas" aria-label="选择${animal?'生物':'宠物'}出生点，也可在下方输入地图坐标"></canvas>
       <div class="pet-map-toolbar pet-map-help"><span>点击绿色格选点，滚轮缩放，拖动平移</span><span id="pet-map-hover"></span></div>
       <div class="pet-map-footer">
         <label>X <input id="pet-point-x" type="number" min="0" max="${w-1}" step="1" placeholder="0–${w-1}"></label>
@@ -88,18 +89,19 @@
       host.querySelector('[data-zoom="out"]').disabled=scale<=fit;
     }
     function update(center) {
+      options.changed?.();
       const {col,row}=read(), state=at(col,row), message=q('pet-point-feedback');
       const main=useGate();
-      use.disabled=main ? gate?.explored!==true : state!=='+';
-      use.textContent=main ? '使用主门' : '使用此位置';
+      use.disabled=main ? animal||gate?.explored!==true : state!=='+';
+      use.textContent=animal ? '核对落点' : main ? '使用主门' : '使用此位置';
       message.dataset.valid=String(!use.disabled);
       if (main) {
-        message.textContent=use.disabled ? '主门位置未确认，请刷新' : '坐标留空，默认从主传送门生成';
+        message.textContent=animal ? '请单击地图或填写 X 和 Y' : use.disabled ? '主门位置未确认，请刷新' : '坐标留空，默认从主传送门生成';
       } else if (state) {
         message.textContent=reason[state];
       } else {
         message.textContent=inputX.validity.badInput || inputY.validity.badInput ? '请输入整数坐标'
-          : !inputX.value || !inputY.value ? '请同时填写 X 和 Y，或全部留空' : '请输入地图范围内的整数';
+          : !inputX.value || !inputY.value ? (animal ? '请同时填写 X 和 Y' : '请同时填写 X 和 Y，或全部留空') : '请输入地图范围内的整数';
       }
       if (center && state) {
         left=cw/2-(col+.5)*scale;
@@ -147,7 +149,7 @@
     inputX.oninput=inputY.oninput=()=>update(true);
     use.onclick=()=>{
       if(useGate()) {
-        if(gate?.explored===true) onChoose(null);
+        if(!animal && gate?.explored===true) onChoose(null);
         return;
       }
       const point=read();

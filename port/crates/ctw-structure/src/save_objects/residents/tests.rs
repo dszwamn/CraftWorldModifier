@@ -151,7 +151,14 @@ fn close(b: &mut Vec<u8>, at: usize) {
     b[at..at + 4].copy_from_slice(&size.to_le_bytes());
 }
 fn resident_fixture(buf: &mut Vec<u8>, serial: u32, female: bool) -> [usize; 5] {
-    let kind = if female { "worker_female" } else { "worker" };
+    typed_fixture(
+        buf,
+        serial,
+        if female { "worker_female" } else { "worker" },
+        None,
+    )
+}
+fn typed_fixture(buf: &mut Vec<u8>, serial: u32, kind: &str, tag: Option<&str>) -> [usize; 5] {
     s(buf, kind);
     buf.extend([0; 8]);
     for items in [vec!["wood", "wood"], vec!["soil"], vec![]] {
@@ -170,8 +177,8 @@ fn resident_fixture(buf: &mut Vec<u8>, serial: u32, female: bool) -> [usize; 5] 
     s(buf, "");
     n(buf, 0);
     n(buf, u32::MAX);
-    s(buf, "同名");
-    n(buf, 1);
+    s(buf, if tag.is_some() { kind } else { "同名" });
+    n(buf, if tag.is_some() { u32::MAX } else { 1 });
     buf.extend([0; 25]);
     buf.extend([0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
     n(buf, 2);
@@ -193,8 +200,11 @@ fn resident_fixture(buf: &mut Vec<u8>, serial: u32, female: bool) -> [usize; 5] 
     buf.extend([0; 32]);
     s(buf, kind);
     buf.extend([0; 2]);
-    n(buf, 1);
+    n(buf, if tag.is_some() { 2 } else { 1 });
     s(buf, "dwarf");
+    if let Some(id) = tag {
+        s(buf, id);
+    }
     for a in [95., 115., 155., 175., 0.5, 0.5] {
         f(buf, a);
     }
@@ -205,12 +215,14 @@ fn resident_fixture(buf: &mut Vec<u8>, serial: u32, female: bool) -> [usize; 5] 
         f(buf, a);
     }
     buf.push(0);
-    n(buf, 1);
+    n(buf, u32::from(tag.is_none()));
     let behaviour = buf.len();
-    n(buf, 0);
-    buf.push(1);
-    s(buf, "LycanthropyBehaviour");
-    close(buf, behaviour);
+    if tag.is_none() {
+        n(buf, 0);
+        buf.push(1);
+        s(buf, "LycanthropyBehaviour");
+        close(buf, behaviour);
+    }
     buf.extend([1, 1, 0]);
     n(buf, 41);
     let tail = buf.len();
@@ -218,6 +230,29 @@ fn resident_fixture(buf: &mut Vec<u8>, serial: u32, female: bool) -> [usize; 5] 
     close(buf, tail);
     [slots, xy, number, behaviour, tail]
 }
+#[test]
+fn only_matching_hero_name_and_transform_tags_authorize_reading() {
+    let read = |kind: &str, tag: Option<&str>| {
+        let mut buf = Vec::new();
+        typed_fixture(&mut buf, 1, kind, tag);
+        let mut cursor = Cursor { data: &buf, pos: 0 };
+        resident(&mut cursor, 10, 10, &mut Vec::new())
+    };
+    for &(id, _) in HERO_STATUES {
+        let r = read(id, Some(id)).unwrap();
+        assert_eq!(r.hero, Some(id));
+        assert_eq!(
+            r.female,
+            matches!(id, "hero_priestess" | "hero_girl_nature")
+        );
+        assert!(r.editable().is_err());
+        assert!(read(id, None).is_err());
+        assert!(read(id, Some("hero_werewolf")).is_err());
+    }
+    assert!(read("worker", None).unwrap().editable().is_ok());
+    assert!(read("hero_werewolf", Some("hero_werewolf")).is_err());
+}
+
 fn roster_fixture(recent: bool, count: u32) -> (Vec<u8>, Vec<[usize; 5]>) {
     let mut b = vec![];
     if recent {

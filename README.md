@@ -3,13 +3,15 @@
 <p align="center"><strong>Craft The World Modifier</strong> · Steam 单机版 · Windows x64 · 单文件 EXE</p>
 
 <p align="center">
-  <a href="https://github.com/dszwamn/CraftWorldModifier/releases/download/v2.0.0/ctw-app.exe"><strong>下载修改器 v2.0.0（EXE）</strong></a>　
-  <a href="docs/CHANGELOG-v2.0.0.md">更新报告</a>　
+  <a href="https://github.com/dszwamn/CraftWorldModifier/releases/download/v2.1.0/ctw-app.exe"><strong>下载修改器 v2.1.0（EXE）</strong></a>　
+  <a href="docs/CHANGELOG-v2.1.0.md">更新日志</a>　
   <a href="docs/screenshots.md">实机截图</a>　
   <a href="https://github.com/dszwamn/CraftWorldModifier/issues/new/choose">反馈问题</a>
 </p>
 
-在地图上找矿、给选中的矮人换装，或把仓库里多余的装备批量分解。支持实时编辑和离线存档副本。
+在地图上找矿、放置生物和结构，给矮人批量换装，或把多余装备一起分解。支持实时编辑和离线存档副本。
+
+**v2.1.0** 修复了招募英雄后全体恢复失败、部分生物无法勾选和选点窗口卡住的问题。使用「生物管理 → 居民列表 → 自由生成」可直接在地图上选点，无需另装生成模组。
 
 [![地图编辑器在 250% 缩放下显示方块材质、地形、前景与内层查找结果及矮人位置](docs/images/map-editor.png)](docs/images/map-editor.png)
 
@@ -17,11 +19,11 @@
 
 ## 第一次使用
 
-1. 备份存档，启动游戏并进入地图。从 [v2.0.0 下载页](https://github.com/dszwamn/CraftWorldModifier/releases/tag/v2.0.0) 下载 **`ctw-app.exe`**，双击运行。无需安装 Python、Rust 或游戏模组。
+1. 备份存档，启动游戏并进入地图。从 [v2.1.0 下载页](https://github.com/dszwamn/CraftWorldModifier/releases/tag/v2.1.0) 下载 **`ctw-app.exe`**，双击运行。无需安装 Python、Rust 或游戏模组。
 2. 程序会自动检测 **Microsoft Edge WebView2**。已有运行库时直接打开。缺少时点击「一键安装」，保持联网，安装并检测通过后会自动打开修改器。
 3. 在[游戏总览](docs/screenshots.md#游戏总览)核对金币、法力和矮人数。按 `Ctrl + K` 搜索「批量分解」或「装备方案」，确认预览后再应用。
 
-从 v1.2 升级时，请先退出旧版 `CraftWorldModifier.exe`。新版窗口左上角显示「打造世界工具箱」，左下角显示「版本 2.0.0」。
+**从 v2.0.0 升级时**，请先退出旧版，再手动下载并运行新版。窗口名称为「打造世界工具箱」，左下角显示「版本 2.1.0」。v1.2 用户也可以使用旧版更新入口。附件中的 `CraftWorldModifier.exe` 与 `ctw-app.exe` 内容相同，只需下载一个。
 
 **安装遇到问题？** 可以点击「重新检测」，或从[微软官方下载页](https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/#download-section)获取 WebView2 运行库。离线电脑可从另一台电脑下载 Evergreen 独立安装程序，安装后再打开修改器。
 
@@ -39,7 +41,7 @@
 | [![基本照明与后续科技的连线](docs/images/technology.png)](docs/images/technology.png) | [![传送门实占范围与两格冲突](docs/images/structures.png)](docs/images/structures.png) |
 | 点「基本照明」查看后续科技和配方。最左列集中调整四项全局技能。[查看科技树](docs/screenshots.md#科技树) | 传送门外框是 16 × 10 格，实际占用 136 格。红色标出两处冲突。[查看结构预览](docs/screenshots.md#结构预览) |
 
-[浏览全部 10 张实机截图](docs/screenshots.md) · [配方产量](docs/screenshots.md#配方编辑) · [红门落点](docs/screenshots.md#红门落点) · [查看详细更新报告](docs/CHANGELOG-v2.0.0.md)
+[浏览全部 10 张实机截图](docs/screenshots.md) · [配方产量](docs/screenshots.md#配方编辑) · [红门落点](docs/screenshots.md#红门落点) · [查看 2.1 更新日志](docs/CHANGELOG-v2.1.0.md)
 
 ## 功能去哪找
 
@@ -48,7 +50,7 @@
 | 入口 | 能做什么 |
 | --- | --- |
 | 基础功能 | 调整金币、法力、经验、昼夜和速度，在对应位置锁定数值。 |
-| 生物管理 | 管理生命、饱食度、技能槽与背包。生成矮人时指定技能，宠物可从主门或地图选点生成。 |
+| 生物管理 | 管理矮人和英雄的生命、饱食度、技能与背包，生成宠物，自由选点或批量放置生物。 |
 | 物品与配方 | 查询零库存物品，修改数量、分类和译名，管理隐藏资源、分解清单、配方、科技与商店。 |
 | 魔法工坊 | 调整法术消耗和持续时间，收集掉落物，查看、延长或关闭魔法门。 |
 | 世界与辅助 | 管理常驻效果与工作、战斗倍率。按分秒设置红门倒计时，预览落点，安排潘多拉事件。 |
@@ -56,12 +58,20 @@
 | 离线存档 | 创建、校验和恢复快照。在独立副本里编辑存档地图、库存和科技。 |
 | 设置与工具 | 查看连接诊断、指定游戏目录、检查更新，在操作记录中撤销或重做受支持的操作。 |
 
+## 在地图上生成生物
+
+1. 进入存档后，在「生物管理 → 居民列表」右上方打开「自由生成」。用中文名或 ID 搜索，取消「仅可选」可以查看受限原因。
+2. 在地图上选点，或手动输入 X 和 Y。普通生物可以自由选择多个位置或同点生成。英雄通过雕像招募，从主门到达。
+3. 场景生物按单只处理。点「找落点」查看候选位置和范围，核对后再确认生成。是否可用取决于已安装的资料包、本局状态和地形。
+
+> 请在副本存档里试用。海妖、斯芬克斯和船长只放置本体，不搭建关卡。斯芬克斯可能保持沉睡，船长阵亡可能关闭灯塔，巨型蠕虫会挖掘地形。
+
 ## 兼容性与安全提示
 
 - 本次在 Steam 构建 `27594712` 上核对了连接、读取和预览。切换游戏版本、存档或模组后，请重新核对当前世界。
 - 读不到数据时，点击顶部连接状态，或打开「设置与工具 → 连接诊断」。确认已经进入地图、游戏目录正确、两个程序的运行权限一致。
 - **分解无法撤销。** 生成、删除和修改地形前请先备份。游戏可能自动保存，恢复存档前请退出游戏。
-- 本版提供[手动下载](https://github.com/dszwamn/CraftWorldModifier/releases)和 [SHA-256 校验清单](https://github.com/dszwamn/CraftWorldModifier/releases/download/v2.0.0/SHA256SUMS.txt)。更新中心可检查修改器版本，新版程序需手动下载。
+- 从 2.1 起，可在「设置与工具 → 更新中心」检查新版。安装前会核对更新清单签名和文件校验值。也可[手动下载](https://github.com/dszwamn/CraftWorldModifier/releases)并查看 [SHA-256 校验清单](https://github.com/dszwamn/CraftWorldModifier/releases/download/v2.1.0/SHA256SUMS.txt)。
 
 ## 反馈与开发
 

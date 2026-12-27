@@ -1,6 +1,6 @@
 [package]
 name = "ctw-app"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "打造世界工具箱"
 
@@ -24,6 +24,7 @@ ctw-structure = { path = "../../port/crates/ctw-structure" }
 ctw-memory = { path = "../../port/crates/ctw-memory" }
 ctw-game = { path = "../../port/crates/ctw-game" }
 roxmltree = "0.20"
+dom_query = { version = "=0.28.0", default-features = false }
 quick-xml = "0.42"
 regex = "1"
 memchr = "2"
@@ -36,10 +37,10 @@ base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Networking_WinHttp", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = ["Win32_System_Ole", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_System_Ole", "Win32_UI_WindowsAndMessaging", "Win32_Security_Cryptography"] }
 
 # 独立 workspace：不要把 Tauri 的几百个依赖混进 port/ 的差分测试工程
 [workspace]

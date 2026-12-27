@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 mod registered;
+pub(crate) use registered::encounters;
 pub(crate) use registered::{catalog_items, registered_item, registered_items, registered_serial};
 
 const WORLD_BEGIN: u32 = 0x194;
