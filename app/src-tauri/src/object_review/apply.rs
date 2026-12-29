@@ -120,7 +120,16 @@ fn validate(review: &Review) -> Result<()> {
             if copying {
                 crate::special_entities::policy::copyable(&source.id)
             } else {
-                crate::special_entities::policy::removable(&source.id)
+                if crate::special_entities::policy::map_target(&source.id).is_some() {
+                    let a = p.area;
+                    if review.selected.len() != 1
+                        || (a.left, a.top, a.right, a.bottom)
+                            != (source.col, source.row, source.col, source.row)
+                    {
+                        return Err(fail("请在地图上单独核对这座雕像或传送门"));
+                    }
+                }
+                crate::special_entities::policy::map_removable(&source.id)
             }
         } else {
             matches!(source.id.as_str(), "dragon_egg" | "scroll_chest")
@@ -403,14 +412,44 @@ fn apply(
         "verified":receipts.len(),"objects":receipts,"error":result.err(),"retry_safe":false})
 }
 
+// A bulk/legacy confirmation must never authorize a map-only target. The
+// confirmed number comes from the specific row displayed in the map dialog.
+fn check_confirmation(r: &Review, serial: Option<u32>) -> Result<()> {
+    let special = r
+        .projection
+        .source
+        .iter()
+        .any(|s| crate::special_entities::policy::map_target(&s.id).is_some());
+    if !special && serial.is_none() {
+        return Ok(());
+    }
+    let [key] = r.selected.as_slice() else {
+        return Err("只能单独确认一个地图物件".into());
+    };
+    if !r.scene.current_build
+        || r.projection.action != Action::Remove
+        || serial.is_none()
+        || r.scene.approved_serial(key) != serial
+    {
+        return Err("物件编号未确认或与预览不一致，请重新选取".into());
+    }
+    Ok(())
+}
+
 #[tauri::command(async, rename_all = "snake_case")]
-pub(crate) fn apply_object_selection(key: String, action: Action, count: usize) -> Value {
+pub(crate) fn apply_object_selection(
+    key: String,
+    action: Action,
+    count: usize,
+    confirmed_serial: Option<u32>,
+) -> Value {
     (|| -> Result<Value> {
         let _lock = APPLY.try_lock().map_err(|_| "上一批对象仍在处理中")?;
         if !enabled() {
             return Err("请先开启地图编辑，当前只读版本不支持本局应用".into());
         }
         let r = take(&LAST, &key, action, count)?;
+        check_confirmation(&r, confirmed_serial)?;
         let mut session = crate::reviewed_process(r.scene.pid)?;
         Ok(apply(
             &r,

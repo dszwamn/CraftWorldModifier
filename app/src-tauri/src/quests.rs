@@ -104,7 +104,14 @@ pub(super) fn catalog(root: Option<&Path>) -> Value {
         let mut files = vec![];
         let mods = root.join("mods");
         if mods.is_dir() {
+            let disabled = crate::mod_sources::disabled(&mods);
             files_in(&mods, 4, &mut files, &mut errors);
+            files.retain(|path| {
+                path.strip_prefix(&mods)
+                    .ok()
+                    .and_then(|p| p.iter().next())
+                    .is_some_and(|name| !disabled.contains(&name.to_string_lossy().to_lowercase()))
+            });
         }
         files.sort();
         let base = root.join("data/quests.xml");

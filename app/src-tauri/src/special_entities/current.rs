@@ -393,15 +393,7 @@ fn stable_target<'a>(
                 .is_some_and(|s| s.eq_ignore_ascii_case(&key))
         })
         .ok_or(SWITCHED)?;
-    let id = row["id"].as_str().ok_or(SWITCHED)?;
-    if !policy::removable(id) {
-        return Err("主仓库、主传送门及未识别类型不能独立删除".into());
-    }
-    if row["serial"] != serial
-        || row["registered"] != true
-        || row["removable"] != true
-        || row["item_id"] != id
-    {
+    if !scene.matches_removal(&key, row) {
         return Err(SWITCHED.into());
     }
     Ok((row, serial))
@@ -492,7 +484,11 @@ pub(super) fn remove(
     let mut kinds = BTreeSet::new();
     for &target in targets {
         let (o, _) = stable_target(scene, &before, target)?;
-        kinds.insert(o["id"].as_str().ok_or(SWITCHED)?);
+        let id = o["id"].as_str().ok_or(SWITCHED)?;
+        if policy::map_target(id).is_some() && (targets.len() != 1 || cells.len() != 1) {
+            return Err("雕像和关卡传送门请在地图上逐个核对。".into());
+        }
+        kinds.insert(id);
     }
     let definitions = crate::world_objects::registered_items(p, dim.1, kinds)?;
     for &target in targets {

@@ -535,12 +535,13 @@ dependencies = [
 
 [[package]]
 name = "ctw-app"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "base64 0.22.1",
  "ctw-game",
  "ctw-memory",
  "ctw-structure",
+ "ctw-weather-local",
  "dom_query 0.28.0",
  "memchr",
  "png",
@@ -584,6 +585,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "ctw-weather-local"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

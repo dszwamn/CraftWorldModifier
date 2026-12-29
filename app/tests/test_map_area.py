@@ -204,6 +204,8 @@ class MapArea(unittest.TestCase):
                     raw[i] = values[n]
         reply = dict(self.world, ok=True, verified=True, changed=changes,
                      cells=len(self.cells), batches=(changes + 127) // 128)
+        if 'runs' in self.bounds:
+            reply['bounds']=self.bounds
         reply.update(receipt or {})
         start = self.js("""([scan, reply]) => {
             __F.map_scan = scan;
@@ -237,6 +239,119 @@ class MapArea(unittest.TestCase):
         expect(errors.first).to_be_visible()
         self.assertEqual(self.notices.filter(has_text=SUCCESS).count(), 0, "错误提示与成功提示同时出现")
         expect(self.loc('.mw-area [data-state="ok"]:visible')).to_have_count(0)
+
+
+    def drag_another(self, x1,y1,x2,y2, modifier=None):
+        el=self.loc('#map-canvas')
+        box=el.bounding_box()
+        w,h=self.scan['width'],self.scan['height']
+        s=min(box['width']/w,box['height']/h)*float(self.loc('#zoom-label').inner_text().rstrip('%'))/100
+        def xy(col,row):
+            return (box['x']+box['width']/2+(col+.5-w/2)*s,
+                    box['y']+box['height']/2+(row+.5-h/2)*s)
+        if modifier:self.page.keyboard.down(modifier)
+        self.page.mouse.move(*xy(x1,y1))
+        self.page.mouse.down()
+        self.page.mouse.move(*xy(x2,y2),steps=4)
+        self.page.mouse.up()
+        if modifier:self.page.keyboard.up(modifier)
+
+    def test_shift_two_regions_single_verified_edit(self):
+        self.select((17,6,18,7))
+        self.drag_another(13,7,11,6,'Shift')
+        expect(self.loc('#mw-pick-count')).to_have_text('已选 10 格')
+        expect(self.details).to_contain_text('多选 · 10 格')
+        self.bounds=dict(left=11,top=6,right=18,bottom=7,
+                         runs=[[6,11,13],[6,17,18],[7,11,13],[7,17,18]])
+        self.cells=[r*self.scan['width']+x for r in (6,7) for x in (11,12,13,17,18)]
+        self.mode('fill')
+        self.choose('front',8)
+        self.commit('fill',dict(front=dict(target=8)),dict(front=[8]*10))
+
+    def test_subtract_hole_then_add_overlap_and_step_back(self):
+        self.select((10,4,16,9))
+        self.loc('[data-pick-mode=subtract]').click()
+        self.drag_another(11,5,15,8)
+        expect(self.loc('#mw-pick-count')).to_have_text('已选 22 格')
+        self.loc('[data-pick-mode=add]').click()
+        self.drag_another(10,4,12,6)
+        expect(self.loc('#mw-pick-count')).to_have_text('已选 26 格')
+        self.loc('[data-pick-back]').click()
+        expect(self.loc('#mw-pick-count')).to_have_text('已选 22 格')
+        self.drag_another(10,4,16,9,'Alt')
+        expect(self.loc('#mw-pick-count')).to_have_text('未选择')
+        expect(self.apply).to_be_disabled()
+        self.loc('[data-pick-back]').click()
+        expect(self.loc('#mw-pick-count')).to_have_text('已选 22 格')
+        self.loc('[data-map-reset]').click()
+        expect(self.loc('#mw-pick-count')).to_have_text('未选择')
+        expect(self.loc('[data-pick-back]')).to_be_disabled()
+
+    def test_single_click_and_cancel_during_drag_keep_preimage(self):
+        self.select()
+        self.drag_another(17,7,17,7,'Shift')
+        expect(self.loc('#mw-pick-count')).to_have_text('已选 7 格')
+        self.drag_another(17,7,17,7,'Alt')
+        expect(self.loc('#mw-pick-count')).to_have_text('已选 6 格')
+        self.loc('[data-pick-mode=add]').click()
+        c=self.loc('#map-canvas').bounding_box()
+        self.page.mouse.move(c['x']+20,c['y']+c['height']/2)
+        self.page.mouse.down()
+        self.page.mouse.move(c['x']+150,c['y']+c['height']/2+20,steps=4)
+        self.js("window.dispatchEvent(new Event('blur'))")
+        self.page.mouse.up()
+        expect(self.loc('#mw-pick-count')).to_have_text('已选 6 格')
+
+    def test_sparse_algebra_matches_independent_cell_set(self):
+        self.assertTrue(self.js("""()=>{
+          const s=CTWMapSelection,w=45,h=20;
+          let mask=null,rand=9183;
+          const next=n=>{rand=(1664525*rand+1013904223)>>>0;return rand%n};
+          const actual=new Set();
+          for(let n=0;n<600;n++){
+            const l=next(w),t=next(h),r=Math.min(w-1,l+next(9)),b=Math.min(h-1,t+next(6));
+            const op=n%97===0?'new':next(13)<6?'subtract':'add';
+            mask=s.combine(mask,{left:l,top:t,right:r,bottom:b},op);
+            if(op==='new')actual.clear();
+            for(let y=t;y<=b;y++)for(let x=l;x<=r;x++)actual[op==='subtract'?'delete':'add'](y*w+x);
+            const got=[];s.each({width:w},mask,i=>got.push(i));
+            if(mask&&!s.valid({width:w,height:h},mask)||s.size(mask)!==actual.size||
+              got.join()!==[...actual].sort((a,b)=>a-b).join())throw Error('selection '+n);
+            for(let i=0;i<40;i++){
+              const col=next(w),row=next(h);
+              if(s.contains(mask,{col,row})!==actual.has(row*w+col))throw Error('membership '+n);
+            }
+          }
+          return true;
+        }"""))
+
+
+    def test_selection_tools_do_not_move_or_rescale_canvas(self):
+        for w,h in [(1000,680),(1440,950)]:
+            self.page.set_viewport_size(dict(width=w,height=h))
+            self.page.clock.run_for(165)
+            c=self.loc('#map-canvas')
+            self.loc('[data-map-tool=hand]').click()
+            self.page.clock.run_for(100)
+            before=c.bounding_box()
+            self.loc('[data-map-tool=select]').click()
+            self.page.clock.run_for(100)
+            self.assertEqual(before,c.bounding_box())
+            for op in ('add','subtract','new'):
+                self.loc(f'[data-pick-mode={op}]').click()
+                self.assertEqual(before,c.bounding_box())
+            self.assertTrue(self.js("()=>{const b=document.querySelector('#mw-selection');return b.scrollWidth<=b.clientWidth}"))
+
+    def test_mismatched_mask_with_same_bounds_fails_receipt(self):
+        self.select((17,6,18,7))
+        self.drag_another(13,7,11,6,'Shift')
+        self.bounds=dict(left=11,top=6,right=18,bottom=7,
+                         runs=[[6,11,13],[6,17,18],[7,11,13],[7,17,18]])
+        self.cells=[r*self.scan['width']+x for r in (6,7) for x in (11,12,13,17,18)]
+        self.mode('fill')
+        self.choose('front',8)
+        wrong=dict(self.bounds,runs=[[6,11,12],[6,16,18],[7,11,13],[7,17,18]])
+        self.commit('fill',dict(front=dict(target=8)),dict(front=[8]*10),receipt=dict(bounds=wrong))
 
     def test_cancel_never_submits(self):
         self.select()

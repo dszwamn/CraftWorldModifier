@@ -12,7 +12,7 @@ body:
     id: modifier-version
     attributes:
       label: 修改器版本
-      placeholder: 例如 v2.1.0
+      placeholder: 例如 v2.2.0
     validations:
       required: true
   - type: input
@@ -26,7 +26,7 @@ body:
     id: mods
     attributes:
       label: 模组与其它内存工具
-      description: 没有请填写“无”。
+      description: 请注明模组名称和加载顺序。若库存提示「已跳过」，请附原因和编号。没有模组请填写“无”。
       placeholder: 模组名称、注入器、调试器或其它修改器
     validations:
       required: true

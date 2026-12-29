@@ -257,13 +257,21 @@ fn inspect_from<M: MemorySource>(
     let mut game = Game::new(process, base);
     let mut population = None;
     let mut inventory = None;
-    let items = game.read_items(image).and_then(|rows| {
-        if rows.is_empty() {
+    let items = game.read_inventory(image).and_then(|scan| {
+        if scan.items.is_empty() {
             return Err("资源目录尚未加载".into());
         }
-        let stocked = rows.iter().filter(|row| row.qty > 0).count();
-        inventory = Some(json!({"slots":rows.len(),"stocked":stocked}));
-        Ok(format!("{} 个资源槽，{stocked} 项有库存", rows.len()))
+        let stocked = scan.items.iter().filter(|row| row.qty > 0).count();
+        let mut sample = json!({"slots":scan.table.count,"stocked":stocked});
+        let detail = if let Some(why) = crate::hidden_catalog::warning(&scan) {
+            sample["skipped"] = json!(scan.skipped());
+            sample["skipped_indices"] = json!(scan.examples);
+            format!("{stocked} 项有库存。{why}")
+        } else {
+            format!("{} 个资源槽，{stocked} 项有库存", scan.items.len())
+        };
+        inventory = Some(sample);
+        Ok(detail)
     });
     // Capture counts at the time each check runs. Skipped records must not
     // silently look like a smaller, otherwise healthy roster.
@@ -615,6 +623,26 @@ mod tests {
         ] {
             assert!(text.contains(expected), "{text}");
         }
+    }
+
+    #[test]
+    fn mod_resource_gap_is_reported_without_disabling_the_world() {
+        let mut m = sample();
+        m.0.map(BLOCKS + 64, vec![0; 64]);
+        let layout = ReadLayout::for_build(m.read_build());
+        let end = ITEMS + 2 * layout.resource_size;
+        m.0.write(WORLD + item_offsets::ARR_END, &end.to_le_bytes())
+            .unwrap();
+        m.0.map(
+            ITEMS + layout.resource_size,
+            vec![0; layout.resource_size as usize],
+        );
+        let doctor = inspect_sample(&mut m);
+        assert_eq!(doctor["ok"], true, "{doctor}");
+        assert_eq!(doctor["sample"]["inventory"]["slots"], 2);
+        assert_eq!(doctor["sample"]["inventory"]["skipped_indices"], json!([1]));
+        assert_eq!(doctor["basics"]["gold"], 0);
+        assert!(doctor["checks"].to_string().contains("跳过 1 项"));
     }
 
     #[test]

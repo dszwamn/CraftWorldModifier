@@ -11,7 +11,7 @@ const DYNAMIC_ENTITY: u32 = 0xc57ef8;
 
 /// World::dynamic list used by MCollect::CreateCollect. Drop receipts
 /// are optional. A changing list must never turn into a reported zero.
-pub(super) fn drops(mem: &impl MemorySource, base: u32, world: u32) -> Option<Drops> {
+pub(crate) fn drops(mem: &impl MemorySource, base: u32, world: u32) -> Option<Drops> {
     if mem.read_build() != Some(STEAM_27594712) {
         return None;
     }

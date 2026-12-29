@@ -1029,7 +1029,7 @@ pub(super) fn scan_from(
             "identity_evidence": "address+id+anchor",
         });
         if let Some(row) = current {
-            row.extend(&mut entity, dims);
+            row.extend(&mut entity, dims, module_base);
         }
         entities.push(entity);
     }

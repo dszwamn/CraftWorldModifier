@@ -721,3 +721,112 @@ fn mixed_plan_tracks_chest_trap_and_long_named_source_individually() {
     assert_eq!(actual["objects"][1]["serial"], 81);
     assert_eq!(actual["objects"][2]["serial"], 42);
 }
+
+fn target_review(scene: Scene, id: &str) -> Review {
+    let at = scene.rows[TWIN].clone();
+    let p = Pick {
+        address: TWIN.to_owned(),
+        serial: Some(scene.serials[TWIN]),
+        id: id.to_owned(),
+        col: at.col,
+        row: at.row,
+    };
+    Review::create(
+        scene,
+        &[p],
+        Area {
+            left: at.col,
+            right: at.col,
+            top: at.row,
+            bottom: at.row,
+        },
+        Action::Remove,
+    )
+    .unwrap()
+}
+
+#[test]
+fn map_only_removal_is_bound_to_one_specific_instance() {
+    for id in [
+        "portal",
+        "primal_portal",
+        "hero_barry_statue",
+        "hero_barry_statue_broken",
+    ] {
+        let mut s = current_scene();
+        s.rows.get_mut(TWIN).unwrap().id = id.into();
+        let review = target_review(s.clone(), id);
+        validate(&review).unwrap();
+        check_confirmation(&review, Some(82)).unwrap();
+        assert!(check_confirmation(&review, Some(81)).is_err());
+        assert!(check_confirmation(&review, None).is_err());
+        assert!(validate(&plan_in(s.clone(), Action::Remove, &[TWIN, CHEST])).is_err());
+        assert!(validate(&plan_in(s.clone(), Action::Remove, &[TWIN])).is_err());
+        assert!(validate(&plan_in(s.clone(), COPY, &[TWIN])).is_err());
+        let after = removed(&s, TWIN);
+        assert_eq!(
+            verify_step(&review, 0, &s, &after, None).unwrap()["serial"],
+            82
+        );
+        assert!(verify_step(&review, 0, &s, &removed(&s, EGG), None).is_err());
+        assert!(verify_step(&review, 0, &s, &removed(&after, EGG), None).is_err());
+        let mut switched = s.clone();
+        switched.serials.insert(TWIN.into(), 888);
+        assert!(check_sources(&review, &switched, 0).is_err());
+        let mut old = s.clone();
+        old.removable.remove(TWIN);
+        assert!(check_sources(&review, &old, 0).is_err());
+        assert!(check_confirmation(&plan_in(s, Action::Remove, &[EGG]), None).is_ok());
+    }
+    let mut home = current_scene();
+    home.rows.get_mut(TWIN).unwrap().id = "home".into();
+    assert!(validate(&target_review(home, "home")).is_err());
+}
+
+#[test]
+#[ignore = "only reads the open game. No commands, editing or submissions"]
+fn current_map_object_preview_read_only() {
+    let mut p = ctw_memory::LiveProcess::attach(crate::GAME_EXE).unwrap();
+    let scene = Scene::read(&mut p, None).unwrap();
+    for (key, a) in &scene.rows {
+        if a.id == "home" {
+            assert!(scene.approved_serial(key).is_none())
+        }
+        if crate::special_entities::policy::map_target(&a.id).is_none() {
+            continue;
+        }
+        let Some(&n) = scene.serials.get(key) else {
+            continue;
+        };
+        let candidate = Pick {
+            address: key.to_string(),
+            serial: Some(n),
+            id: a.id.clone(),
+            col: a.col,
+            row: a.row,
+        };
+        let area = Area {
+            left: a.col,
+            right: a.col,
+            top: a.row,
+            bottom: a.row,
+        };
+        let preview = Review::create(scene.clone(), &[candidate], area, Action::Remove).unwrap();
+        let eligible = validate(&preview).is_ok();
+        eprintln!(
+            "MAP_PREVIEW {} #{} ({}, {}) eligible={} applied=false",
+            a.id, n, a.col, a.row, eligible
+        );
+        assert_eq!(eligible, scene.approved_serial(key) == Some(n));
+        if eligible {
+            check_confirmation(&preview, Some(n)).unwrap();
+            assert!(check_confirmation(&preview, None).is_err());
+            scene
+                .validate_removal(
+                    &[vec![a.col as i32, a.row as i32]],
+                    &[u32::from_str_radix(&key[2..], 16).unwrap()],
+                )
+                .unwrap();
+        }
+    }
+}

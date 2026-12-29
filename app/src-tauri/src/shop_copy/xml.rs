@@ -39,8 +39,8 @@ pub(super) fn rows(bytes: &[u8]) -> Result<Vec<Row>> {
             if id.is_empty()
                 || id.len() > 512
                 || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
             {
                 return Err("无法确认资源标识".into());
             }

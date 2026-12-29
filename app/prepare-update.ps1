@@ -55,6 +55,12 @@ if ($manifest.version -ne $version -or $manifest.sha256 -ne (Get-FileHash -Liter
 $notesName = "Release-Notes-v$version.md"
 [IO.File]::WriteAllText((Join-Path $destination $notesName),$notes,[Text.UTF8Encoding]::new($false))
 $names = @('ctw-app.exe','CraftWorldModifier.exe','ctw-app.manifest.json','ctw-app.manifest.sig',$notesName)
+$guideName = "Quick-Start-v$version.txt"
+$guide = Join-Path $PSScriptRoot "../docs/$guideName"
+if (Test-Path -LiteralPath $guide -PathType Leaf) {
+    Copy-Item -LiteralPath $guide -Destination (Join-Path $destination $guideName)
+    $names += $guideName
+}
 if ($SourceZip) {
     $zipName = "CraftWorldToolbox-$version-source.zip"
     Copy-Item -LiteralPath $archive.FullName -Destination (Join-Path $destination $zipName)

@@ -215,8 +215,8 @@ impl<M: MemorySource> Reader<'_, '_, M> {
         let id = self.text(buf, i, 512)?;
         if id.is_empty()
             || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-/.:".contains(&b))
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_-/.:".contains(c))
         {
             return Err(BAD.into());
         }
@@ -228,7 +228,7 @@ impl<M: MemorySource> Reader<'_, '_, M> {
         let end = address(word(&header, 4))?;
         let span = end.checked_sub(start).ok_or(BAD)?;
         let size = self.game.reads.resource_size;
-        if span % size != 0 || span / size > items::MAX_SLOTS || index >= span / size {
+        if size == 0 || span % size != 0 || span / size > items::MAX_SLOTS || index >= span / size {
             return Err("任务奖励的物品编号无法核对".into());
         }
         let slot = plus(start, index * size)?;

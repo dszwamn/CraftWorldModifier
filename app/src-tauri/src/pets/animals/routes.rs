@@ -9,6 +9,7 @@ pub(super) enum Route {
     Summon(u8),
     Healer,
     Shield,
+    Carrier,
     Fog,
     Plant,
     Spore,
@@ -34,6 +35,9 @@ pub(super) fn route(p: &Profile) -> Option<Route> {
         ("dwarf_basilisk" | "dwarf_catowl", "BaseMob", "event") => Some(Summon(20)),
         ("dwarf_crip_catowl", "BaseMob", "event") => Some(Summon(15)),
         ("elven_mage" | "elven_mage_kozel_mods", "BaseMob", "event") => Some(Healer),
+        ("imp_cargo", "imp", "event") if !p.external && p.source == "data/creatures.xml" => {
+            Some(Carrier)
+        }
         ("ww_shield_beetle", "BaseMob", "event") => Some(Shield),
         ("black_fluffy", "black_fluffy", "event") => Some(Fog),
         ("big_plant", "BigPlant", "event") => Some(Plant),
@@ -69,7 +73,12 @@ impl Route {
     pub(super) fn single(self) -> bool {
         matches!(
             self,
-            Self::Boss | Self::Shield | Self::Plant | Self::Encounter(_) | Self::Burrow
+            Self::Boss
+                | Self::Shield
+                | Self::Carrier
+                | Self::Plant
+                | Self::Encounter(_)
+                | Self::Burrow
         )
     }
     pub(super) fn category(self, p: &Profile) -> &str {
@@ -85,7 +94,10 @@ impl Route {
             Self::Summon(seconds) => format!("临时友军 · 游戏内约 {seconds} 秒后消失。"),
             Self::Healer => "支援角色 · 会治疗附近的友方单位。".into(),
             Self::Pet(_) => "宠物 · 生成后会核对宠物名册，不附送宠物屋。".into(),
-            Self::Shield => "本体会召出尾部，左右要留空。".into(),
+            Self::Shield => "持盾者自行创建尾部，可能破坏两侧方块。请留出空地。".into(),
+            Self::Carrier => {
+                "原版自动拾取，优先选掉落物附近。游戏分配任务，可能长期停留。".into()
+            }
             Self::Fog => "洞穴生物 · 建议选在地下暗处。".into(),
             Self::Plant => "固定生物 · 请为灌木留出完整空间。".into(),
             Self::Spore => "飞行生物 · 会移动并可能爆炸。".into(),
@@ -119,6 +131,34 @@ impl Route {
                     .and_then(|v| v.attribute("value"))
                     .and_then(|s| s.parse::<u8>().ok())
                     == Some(seconds)
+            }
+            Self::Carrier => {
+                // The normal creature factory initializes an empty Imp.
+                // A trade job supplies its destination separately. Never add
+                // cargo, bind a chest or write the world's trade counters.
+                let field = |tag: &str| {
+                    c.children()
+                        .filter(|n| n.has_tag_name("params"))
+                        .flat_map(|n| n.children())
+                        .find(|n| n.has_tag_name(tag))
+                        .and_then(|n| n.attribute("value"))
+                };
+                !inherited
+                    && c.attribute("name") == Some("imp_cargo")
+                    && field("ai") == Some("imp")
+                    && field("cargo_speed") == Some("60")
+                    && field("empty_speed") == Some("80")
+                    && field("path_code") == Some("777")
+                    && field("height") == Some("30")
+                    && field("width") == Some("30")
+                    && !c.descendants().any(|n| n.has_tag_name("behaviour"))
+                    && ["idle", "move", "action"].iter().all(|&name| {
+                        c.descendants().any(|v| {
+                            v.attribute("name") == Some(name)
+                                && v.attribute("ani")
+                                    .is_some_and(|a| a.starts_with("imp_cargo\\"))
+                        })
+                    })
             }
             Self::Shield => {
                 has("ShieldBeetleMobLogic").and_then(|e| e.attribute("_tail")) == self.required()
@@ -168,7 +208,6 @@ mod tests {
             "worker",
             "ww_shield_beetle_tail",
             "wrong",
-            "imp_cargo",
             "pirate_boss_2",
             "beetle_boss",
             "scorpio_base",
@@ -185,6 +224,9 @@ mod tests {
         );
         assert!(entry("level_boss_orc").unwrap().single());
         assert!(entry("ww_shield_beetle").unwrap().single());
+        assert!(entry("imp_cargo").unwrap().single());
+        assert_eq!(Species::picker("imp_cargo").unwrap().id(), "imp_cargo");
+        assert!(Species::parse("imp_cargo").is_err());
         assert!(!entry("elven_mage").unwrap().single());
         assert_eq!(
             Species::picker("kraken").unwrap().encounter(),

@@ -49,7 +49,7 @@ window.CTWCreaturePicker=(()=>{
     const site=profile.area;
     if(site&&(!Array.isArray(site)||site.length!==3||site.some(n=>!Number.isInteger(n)||n<0||n>30)||!profile.single_only||!profile.site_hint))
       throw Error('专属场地信息不完整，请重新读取');
-    const source=site?map.sites?.[profile.habitat]:profile.hero?map.hero_terrain:profile.habitat==='lake'?map.lake_terrain:
+    const source=site?map.sites?.[profile.habitat]:profile.hero&&!profile.hero.marker?map.hero_terrain:profile.habitat==='lake'?map.lake_terrain:
       profile.habitat==='cave'?map.cave_terrain:profile.water?map.water_terrain:map.terrain;
     if(!Number.isInteger(w)||!Number.isInteger(h)||w<3||h<3||w*h>200000||typeof source!=='string'||
       source.length!==w*h||typeof map.headroom!=='string'||map.headroom.length!==w*h)throw Error('本局地形数据不完整');
@@ -139,6 +139,7 @@ window.CTWCreaturePicker=(()=>{
     q('.cm-jump').hidden=!gate;
     snap.checked=view.snap;
     let mode=saved?.mode==='many'?'many':'one',profile,layer,shape='free',focus=-1,one=null,free=[],anchor=null;
+    let mark=null;
     let points=[],active=-1,dirty=false,message='',trail=[],pending=0,pointer=null,ghost=null;
     const buffer=element('canvas');buffer.width=w;buffer.height=h;
     const ctx=canvas.getContext('2d'),tile=buffer.getContext('2d');
@@ -345,6 +346,7 @@ window.CTWCreaturePicker=(()=>{
       activate();
     };
     function adjust(p,replace=false,record=true){
+      mark=null;
       if(!valid(p))return redraw('坐标超出当前地图');
       if(manual()&&!replace&&free.length>=limit)return redraw('每批最多 16 只，右键点击落点可以减一只');
       if(manual()&&replace&&focus<0)return redraw('请先选择需要移动的点');
@@ -490,6 +492,7 @@ window.CTWCreaturePicker=(()=>{
         if(fill){ctx.fillStyle=fill;ctx.fill();}
         ctx.strokeStyle=stroke;ctx.lineWidth=size;ctx.stroke();
       };
+      if(mark)ring(xAt(mark),yAt(mark),clamp(k*.63,8,24),null,'#63ceff',3);
       if(k>=8)for(const p of crowd)ring(xAt(p),yAt(p),clamp(k*.12,1.6,4),'#e2eff4','#1e363f',1);
       ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
       if(gate){
@@ -501,7 +504,7 @@ window.CTWCreaturePicker=(()=>{
         ctx.fillStyle='#ffd48c';ctx.fillText('主门',x,ay+8);
       }
       if(host.dataset.tracking==='true'){
-        for(const [point,label,color] of [[profile.hero.site,'雕像','#ffca71'],[profile.hero.location,'英雄','#87edcd']]){
+        for(const [point,label,color] of [[profile.hero.site,'雕像','#ffca71'],[profile.hero.location,profile.hero.marker||'英雄','#87edcd']]){
           if(!valid(point))continue;
           const x=xAt(point),y=yAt(point);
           if(label==='雕像'){
@@ -659,7 +662,7 @@ window.CTWCreaturePicker=(()=>{
           if(next==='one'&&source)one=copy(source);
           mode=next;trail=[];
         }
-        host.querySelector('.cm-hero-bar')?.remove();
+        mark=null;host.querySelector('.cm-hero-bar')?.remove();
         host.dataset.tracking=String(!!kind.hero&&!kind.enabled);
         layer=speciesMap(map,kind);profile=kind;host.dataset.centered=String(layer.centered);host.dataset.tunnel=String(kind.habitat==='worm');
         confirm.textContent=kind.hero?'核对雕像位置':'核对落点';
@@ -668,6 +671,29 @@ window.CTWCreaturePicker=(()=>{
         if(nextMode||!dirty)fill(getSelected());
         redraw();
         return layer.available;
+      },
+      clearForWatch(){
+        if(one){saveStep();one=null;fill(null);redraw();}
+        mark=null;draw();
+      },
+      mark(p){if(valid(p)){mark=copy(p);draw();}},
+      pickDrop(drops,index){
+        const picks=[],seen=new Set();
+        for(const r of drops){
+          if(!Array.isArray(r)||r.length!==3||!r.every(Number.isInteger)||r[2]<1)continue;
+          const pt={col:r[0],row:r[1]};
+          if(!valid(pt)||at(pt)==='?')continue;
+          let best=null,dist=Infinity;
+          for(let dx=-6;dx<=6;dx++)for(let dy=-6;dy<=6;dy++){
+            const p={col:pt.col+dx,row:pt.row+dy},d=dx*dx+dy*dy;
+            if(d<=36&&d<dist&&at(p)==='+'){best=p;dist=d;}
+          }
+          if(best&&!seen.has(key(best))){picks.push([best,pt,r[2]]);seen.add(key(best));}
+        }
+        if(!picks.length){this.clearForWatch();return '';}
+        const n=index%picks.length,[land,pt,count]=picks[n];
+        adjust(land);mark=pt;locate(pt);
+        return '掉落点 '+(n+1)+' / '+picks.length+' · 蓝圈 '+display(pt)+' 有 '+count+' 件候选 · 落点 '+display(land)+'。再点「找掉落物」切换。';
       },
       remaining(rest){
         if(!many())return;
@@ -704,12 +730,41 @@ window.CTWCreaturePicker=(()=>{
     const list=q('#animal-species'), editor=q('#cm-editor');
     const ready=q('#animal-ready'),group=q('#animal-group'),search=q('#animal-search'),receipt=q('#animal-receipt');
     const keep=sameView(resume,owner,map)?resume:null;
-    let selected=catalog.find(v=>v.id===keep?.idSelected)||catalog.find(v=>v.enabled)||catalog[0];
+    // Display all associated forms, but only submit the exact parent ID.
+    // The server never accepts an orphan tail or an unattached werewolf.
+    const indexById=new Map(catalog.map(v=>[v.id,v]));
+    function parentFor(c){
+      if(c.enabled)return null;
+      if(c.id==='hero_werewolf'){
+        const hero=indexById.get('hero_skjall');
+        return hero?.hero?.statue==='hero_werewolf_statue'&&hero.single_only?hero:null;
+      }
+      if(c.id==='ww_shield_beetle_tail'){
+        const head=indexById.get('ww_shield_beetle');
+        return head?.single_only&&head.policy==='event'?head:null;
+      }
+      return null;
+    }
+    let activeRow=indexById.get(keep?.idSelected)||catalog.find(v=>v.enabled)||catalog[0];
+    let selected=parentFor(activeRow)||activeRow;
+    function chooseRow(c){activeRow=c;selected=parentFor(c)||c;}
+    const wolfNote='选择沃尔夫雕像的落点。原英雄从主门到达，进入攻击任务时变身，脱战后逐渐恢复。';
+    const shieldNote='在此处放置持盾者。尾部由本体创建，两侧可能破坏方块，请留出空地。';
+    const linkedTag=c=>!c.enabled&&existingShaman(c)?'定位':parentFor(c)?(c.id==='hero_werewolf'?'变身':'随本体'):'';
+    const inspectHero=c=>!!(c.hero?.site||c.hero?.location);
     let mode=keep?.mode==='many'?'many':'one',planner=null,revision=0,waiting=false;
     const host=element('div','cm-planner');host.id='cm-placement';
     let committing=false,stop=false,ticket=null,visible=60,jobId=0;
     const selectors=[q('.cm-side'),q('.cm-tabs'),editor];
-    let emptyFilter=false;
+    let emptyFilter=false,sphinx=null;
+    const managed=c=>c.id==='scorpio_sphinx'&&!!c.sphinx;
+    const selectable=c=>c.enabled||!!existingShaman(c)||managed(c)||inspectHero(c)||dedicated(c)?.type==='dwarf'||
+      !!(parentFor(c)?.enabled||inspectHero(parentFor(c)||{}));
+    function endSphinx(){
+      sphinx?.destroy();sphinx=null;
+      q('.cm-tabs').hidden=false;
+      delete dialog.dataset.sphinx;
+    }
     const titleFor=c=>dedicatedNames[c.id]||c.name||c.id;
     const options=[...dialog.querySelectorAll('[data-animal-mode]')];
     dialog.classList.add('entity-place-dialog','cm-dialog');
@@ -717,16 +772,16 @@ window.CTWCreaturePicker=(()=>{
       const term=search.value.trim().toLowerCase();
       return catalog.filter(c=>(!group.value||c.kind===group.value) &&
         [c.name,titleFor(c),c.id,c.source,labels[c.kind],c.hero?.statue].some(v=>String(v||'').toLowerCase().includes(term)))
-        .sort((a,b)=>Number(b.enabled)-Number(a.enabled) ||
+        .sort((a,b)=>Number(selectable(b))-Number(selectable(a)) ||
           Number(b.id===term||b.name===term)-Number(a.id===term||a.name===term) ||
           Number(b.listed_here===true)-Number(a.listed_here===true));
     }
     function drawList(reset=true){
       if(reset)visible=60;
-      const all=match(), filtered=ready.checked?all.filter(v=>v.enabled):all;
+      const all=match(), filtered=ready.checked?all.filter(selectable):all;
       const top=reset?0:list.scrollTop;
       list.replaceChildren();
-      q('#cm-total').textContent=catalog.filter(v=>v.enabled).length+' / '+catalog.length+' 可选';
+      q('#cm-total').textContent=catalog.filter(v=>v.enabled).length+' / '+catalog.length+' 可生成';
       const guests=filtered.filter(v=>v.enabled&&v.cross_world).length;
       const pending=filtered.filter(v=>v.enabled&&!v.cross_world&&v.listed_here===false).length;
       const tip=q('#cm-tip');
@@ -734,16 +789,16 @@ window.CTWCreaturePicker=(()=>{
       tip.title=guests?'跨世界会按所选物种创建。一次仅处理一只，完成即恢复本局的生物设置。':pending?'待核实的生物有本地定义，尚未在本局生物表或活动名单中确认。':'';
       for(const c of filtered.slice(0,visible)){
         const btn=element('button','cm-option');btn.type='button';
-        btn.dataset.cross=String(!!c.cross_world);btn.dataset.species=c.id;btn.dataset.kind=c.kind;btn.dataset.inactive=String(!c.enabled);
-        btn.setAttribute('aria-pressed',String(c.id===selected.id));btn.title=titleFor(c)+' · '+c.id+(c.reason?' · '+c.reason:'');
+        btn.dataset.cross=String(!!c.cross_world);btn.dataset.species=c.id;btn.dataset.kind=c.kind;btn.dataset.inactive=String(!selectable(c));
+        btn.setAttribute('aria-pressed',String(c.id===activeRow.id));btn.title=titleFor(c)+' · '+c.id+(c.reason?' · '+c.reason:'');
         const words=element('span','cm-label');words.append(element('b','',titleFor(c)),element('small','mono',c.id));
         const status=(c.area&&!c.enabled?'需核对':'')||(c.hero&&({ready:'招募',placed:'已放置',recruited:'已到达',broken:'已破损',uncertain:'待核对',unavailable:'受限'})[c.hero.state])||dedicated(c)?.tag||(c.world_limited?'其他世界':({event:'场景',colony:'虫群',dependent:'归属'}[c.policy]||'受限'));
-        btn.append(element('span','cm-symbol',c.enabled?({monster:'敌',boss:'首',animal:'兽',water:'水',hero:'英',pet:'宠',ally:'友',resident:'友'}[c.kind]||'·'):'—'),words,
-           element('span','cm-amount',c.hero?status:c.cross_world?'跨世界':c.count?c.count+' 只':c.enabled?(c.listed_here===false?'待核实':''):status));
+        btn.append(element('span','cm-symbol',selectable(c)?({monster:'敌',boss:'首',animal:'兽',water:'水',hero:'英',pet:'宠',ally:'友',resident:'友'}[c.kind]||'·'):'—'),words,
+           element('span','cm-amount',linkedTag(c)||(managed(c)?'管理':c.hero?status:c.cross_world?'跨世界':c.count?c.count+' 只':c.enabled?(c.listed_here===false?'待核实':''):status)));
         btn.onclick=()=>{
-          if(committing||selected.id===c.id&&!emptyFilter)return;
+          if(committing||activeRow.id===c.id&&!emptyFilter)return;
           emptyFilter=false;
-          selected=c;drawList(false);renderEditor();
+          chooseRow(c);drawList(false);renderEditor();
         };
         list.append(btn);
       }
@@ -762,7 +817,9 @@ window.CTWCreaturePicker=(()=>{
       list.scrollTop=top;
     }
     function reset(){
+      clearTimeout(watchTimer);
       if(committing)return;
+      sphinx?.cancel();
       if(waiting){jobId++;waiting=false;}
       revision++;ticket=null;receipt.hidden=true;receipt.replaceChildren();
       delete receipt.dataset.status;delete receipt.dataset.serial;delete receipt.dataset.completed;
@@ -813,6 +870,74 @@ window.CTWCreaturePicker=(()=>{
         if(stillHere())watchArrival(expected,attempt+1);
       },attempt<4?2500:6000);
     }
+    const helpers=Array.isArray(map.helpers)?map.helpers.slice():[];
+    const shaman=id=>id==='altar_shaman'||id==='altar_shaman_mods';
+    const existingShaman=c=>shaman(c.id)&&helpers.find(x=>shaman(x.id));
+    let watchTimer,dropIndex=0;
+    function impControls(){
+      const button=(id,title,action)=>{
+        const b=element('button','textbtn',title);
+        b.id=id;b.type='button';b.onclick=action;q('.cm-history').prepend(b);
+      };
+      const present=helpers.filter(x=>x.id==='imp_cargo');
+      if(present.length){
+        let next=0;
+        button('cm-watch','观察搬运'+(present.length>1?' × '+present.length:''),()=>{
+          const actor=present[next++%present.length];
+          planner.locate(actor);observe(actor.serial);
+        });
+      }
+      button('cm-drops','找掉落物',async e=>{
+        if(committing||waiting||!current())return;
+        const btn=e.currentTarget;
+        reset();const rev=revision;
+        btn.disabled=true;
+        try{
+          const r=await invoke('read_imp_hauling',{...owner,serial:null,previous:null});
+          if(rev!==revision||!btn.isConnected||!current())return;
+          if(!r?.ok||r.pid!==owner.pid||r.world_session!==owner.world_session||!Array.isArray(r.drops))
+            throw Error(r?.error||'请刷新地图后再找。');
+          const found=planner.pickDrop(r.drops,dropIndex++);
+          note(found||'未找到附近有合适落点的普通掉落物。请先检查地面资源或刷新地图。');
+        }catch(err){if(rev===revision)note(String(err.message||err),'error');}
+        finally{btn.disabled=false;}
+      });
+    }
+    function observe(serial){
+      if(committing||!current())return;
+      reset();
+      const rev=revision;
+      planner.clearForWatch();
+      let carried=null,history='',attempt=0;
+      const active=()=>dialog.isConnected&&current()&&rev===revision&&!committing&&selected.id==='imp_cargo';
+      async function poll(){
+        if(!active())return;
+        try{
+          const r=await invoke('read_imp_hauling',{...owner,serial,previous:carried?.id??null});
+          if(!active())return;
+          if(!r?.ok||r.pid!==owner.pid||r.world_session!==owner.world_session||r.serial!==serial)
+            throw Error(r?.error||'个体变化，请重新读取。');
+          const item=r.item;
+          if(r.local&&item?.loaded&&r.state==='carrying'){
+            if(carried?.id!==item.id)carried=item;
+          }else if(carried&&r.local&&r.state==='idle'&&item?.id===carried.id&&!item.loaded){
+            history=carried.name+' 不再携带 · 库存 '+carried.qty+' → '+item.qty+'（全局变化）';
+            carried=null;
+          }
+          const state=r.local?({trade:'正在处理交易货物',idle:'已登记，等待拾取',assigned:'已接任务',carrying:'正在搬运 '+(item?.name||''),finished:'本轮结束'})[r.state]||'等待核对':
+            r.local===false?'尚未进入拾取名单':'暂时无法核对拾取名单';
+          planner.mark(r);
+          const end=++attempt>=75;
+          receipt.querySelector('.cm-summary').textContent='#'+serial+' '+display(r)+' · '+state+(history?' · '+history:'')+(end?' · 观察结束':'');
+          if(!end)watchTimer=setTimeout(poll,1200);
+        }catch(err){
+          if(active()){note(String(err.message||err),'error');receiptButton('返回选点',reset);}
+        }
+      }
+      note('正在读取 #'+serial+' 的搬运状态…');
+      receiptButton('停止观察',reset,'cm-stop-watch');
+      poll();
+    }
     function showHeroMap(c) {
       const hero=c.hero;
       editor.replaceChildren(host);
@@ -825,25 +950,26 @@ window.CTWCreaturePicker=(()=>{
         button.type='button';button.onclick=action;bar.append(button);
       };
       add('雕像 '+(hero.site?display(hero.site):''),hero.site,()=>planner.locate(hero.site));
-      add('英雄 '+(hero.location?display(hero.location):''),hero.location,()=>planner.locate(hero.location));
+      add((hero.marker||'英雄')+' '+(hero.location?display(hero.location):''),hero.location,()=>planner.locate(hero.location));
       add('重新核对',true,()=>refresh.click());
       host.prepend(bar);
-      q('#cm-environment').textContent=hero.state==='recruited'?'已加入居民名单':hero.state==='broken'?'雕像已损坏':'雕像招募';
-      q('#cm-rule').textContent=hero.message;
+      q('#cm-environment').textContent=hero.marker?'已有萨满 · 仅定位':hero.state==='recruited'?'已加入居民名单':hero.state==='broken'?'雕像已损坏':'雕像招募';
+      q('#cm-rule').textContent=hero.message+(c.id==='hero_skjall'?' 进入攻击任务时变身，脱战后恢复。':'');
       if(hero.site?.serial&&hero.state==='placed')watchArrival({id:c.id,statue:hero.statue,serial:hero.site.serial,site:hero.site});
     }
 
     function renderEditor(){
-      clearTimeout(stageTimer);reset();
+      clearTimeout(stageTimer);endSphinx();reset();
       updateMode(selected.single_only?'one':mode);
       const name=q('#cm-name');
-      name.textContent=titleFor(selected);
+      name.textContent=activeRow===selected?titleFor(selected):titleFor(activeRow);
+      if(activeRow!==selected)name.append(element('span','cm-kind cm-realm',activeRow.id==='hero_werewolf'?'通过英雄招募':'通过持盾者生成'));
       const badge=element('span','cm-kind',labels[selected.kind]||'其他');
       badge.dataset.kind=selected.kind;name.append(badge);
       if(selected.area&&selected.cross_world)name.append(element('span','cm-kind cm-realm','跨世界'));
       writeDescription();
       const route=dedicated(selected);
-      q('#cm-ship')?.remove();
+      q('#cm-shaman')?.remove();q('#cm-drops')?.remove();q('#cm-watch')?.remove();q('#cm-ship')?.remove();
       dialog.dataset.encounter=String(!!selected.area);
       const tentative=selected.enabled&&!selected.cross_world&&selected.listed_here===false&&selected.count===0;
       q('#cm-rule').textContent=!selected.enabled?(route?'请使用专属入口':selected.world_limited?'当前世界未启用':'仅供查阅'):selected.cross_world?
@@ -854,12 +980,42 @@ window.CTWCreaturePicker=(()=>{
       q('#cm-rule').classList.toggle('cm-warn',selected.cross_world||tentative||selected.enabled&&['monster','boss'].includes(selected.kind));
       if(selected.hero)q('#cm-rule').textContent=selected.enabled?'点击选雕像位置，英雄从主门到达。':'英雄招募';
       else if(selected.notice)q('#cm-rule').textContent=selected.notice;
+      if(activeRow!==selected)q('#cm-rule').textContent=activeRow.id==='hero_werewolf'?wolfNote:shieldNote;
+      if(selected.id==='hero_skjall'&&selected.enabled)q('#cm-rule').textContent=wolfNote;
       options.forEach(b=>{
         b.disabled=!selected.enabled||!!selected.single_only&&b.dataset.animalMode==='many';
         b.title=selected.single_only&&b.dataset.animalMode==='many'?'这类生物只能单次操作':'';
       });
+      if(managed(selected)){
+        const target=selected.sphinx;
+        dialog.dataset.sphinx='true';q('.cm-tabs').hidden=true;
+        q('#cm-id').textContent='#'+target.serial+' · '+display(target)+' · '+(map.fauna_name||'当前世界');
+        q('#cm-environment').textContent='当前个体';
+        q('#cm-rule').textContent='正在核对本体…';
+        sphinx=window.CTWSphinx.mount({
+          editor,dialog,map,owner,target,invoke,current,notify,onDone,note,receiptButton,reset,
+          terrainFor:profile=>speciesMap(map,profile).terrain,
+          busy:()=>committing,
+          lock(){
+            if(committing||!current())return false;
+            committing=true;onBusy(true);selectors.forEach(v=>v.inert=true);return true;
+          },
+          unlock:releaseEditor,
+          async sendSupport(choice){
+            ticket={...choice,support:target.serial,rev:revision};
+            await apply(ticket);
+          }
+        });
+        return;
+      }
       if(!selected.enabled){
         q('#cm-environment').textContent=selected.area?'场地或事件限制':selected.hero?'英雄雕像':route?(route.type==='dwarf'?'玩家居民':route.type==='statue'?'英雄招募':'宠物归属'):selected.world_limited?'其他世界':'暂时无法独立生成';
+        const occupant=existingShaman(selected);
+        if(occupant){
+          showHeroMap({...selected,area:null,habitat:'',hero:{location:occupant,marker:'萨满',
+            message:'已有 '+(indexById.get(occupant.id)?.name||occupant.id)+' #'+occupant.serial+'。'+(selected.reason||'请刷新地图。')}});
+          planner.locate(occupant);return;
+        }
         if(selected.hero&&(selected.hero.site||selected.hero.location)&&map.hero_terrain){showHeroMap(selected);return;}
         const box=element('div','cm-reason');
         box.append(element('b','',route?route.text:selected.reason||'当前世界不可用'));
@@ -870,7 +1026,7 @@ window.CTWCreaturePicker=(()=>{
           link.onclick=()=>{
             if(committing||!current()||!box.isConnected)return;
             ready.checked=false;search.value='';group.value=linked.kind;group.dataset.previous=group.value;
-            selected=linked;emptyFilter=false;drawList();renderEditor();
+            chooseRow(linked);emptyFilter=false;drawList();renderEditor();
             list.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
           };
           box.append(link);
@@ -902,6 +1058,14 @@ window.CTWCreaturePicker=(()=>{
       const zone=selected.area;
       const floor=zone?((selected.habitat==='worm'?'通道 ':'净空 ')+(2*zone[0]+1)+' × '+(zone[1]+zone[2]+1)):
         selected.hero?'雕像 1 × 2 格':selected.habitat==='cave'?'深层洞穴':selected.water?'连续深水':(selected.wide?'宽 3 格 · ':'')+'净空 '+selected.height+' 格';
+      if(selected.id==='imp_cargo')impControls();
+      if(existingShaman(selected)){
+        q('#cm-rule').textContent='场上已有另一种萨满。仅限无祭坛时单只放置，可能挖掘或攻击。';
+        const locate=element('button','textbtn','定位另一只萨满');
+        locate.type='button';locate.id='cm-shaman';
+        locate.onclick=()=>{const pt=existingShaman(selected);if(pt){planner.locate(pt);planner.mark(pt);}};
+        q('.cm-history').prepend(locate);
+      }
       q('#cm-environment').textContent=floor+' · '+available+' 格可选';
       if(selected.id==='pirate_boss'){
         const link=element('button','textbtn','预览整船');
@@ -934,7 +1098,7 @@ window.CTWCreaturePicker=(()=>{
             response.pid!==owner.pid||response.world_session!==owner.world_session)throw Error('英雄或雕像定义已变化，请重新读取。');
           const decision={species:id,name,points:points.map(copy),ticket:response.ticket,rev,statue:response.statue,signature:response.signature};
           ticket=decision;
-          note('在 '+coords+' 放置 1 座'+name+'雕像。仅本次允许放置，不消耗库存。招募由游戏处理，无法撤销。','ready');
+          note('在 '+coords+' 放置 1 座'+name+'雕像。'+(id==='hero_skjall'?'招募本体，战斗时变身。':'')+'仅本次允许放置，不消耗库存。招募由游戏处理，无法撤销。','ready');
           receiptButton('返回调整',reset,'animal-back');
           receiptButton('放置雕像并招募',()=>applyHero(decision),'animal-submit',true);
           return;
@@ -943,8 +1107,9 @@ window.CTWCreaturePicker=(()=>{
         const proximity=(response.nearby?.gate?'靠近主门。':'')+(response.nearby?.actors?'附近有 '+response.nearby.actors+' 个生物。':'');
         const family=response.caution||selected.notice|| (selected.policy==='fortress'?'不占用玩家矮人名额。':selected.kind==='monster'?'可能攻击居民。':'');
         const uncertain=response.cross_world?'跨世界，按所选物种生成。':selected.listed_here===false&&response.before===0?'本局未核实此物种。':'';
+        const shamanWarning=existingShaman(selected)?'场上已有另一种萨满。':'';
         const label=selected.area?
-          name+' '+coords+' · '+(response.cross_world?'跨世界单只。':'单只。')+proximity+family+'请先备份，生成后无法撤销。':
+          name+' '+coords+' · '+(response.cross_world?'跨世界单只。':'单只。')+proximity+shamanWarning+family+'请先备份，生成后无法撤销。':
           name+' · '+coords+'，当前有 '+response.before+' 只。'+proximity+family+uncertain+'确认后不可撤销。';
         note(label,'ready');
         const decision={species:id,name,points:points.map(copy),ticket:response.ticket,rev,body:!!selected.area};
@@ -1030,7 +1195,9 @@ window.CTWCreaturePicker=(()=>{
     }
     async function apply(choice){
       if(committing||!dialog.isConnected||ticket!==choice||choice.rev!==revision)return;
-      if(!current()||selected.id!==choice.species){reset();return note('物种或世界已变化，请重新核对。','error');}
+      if(!current()||(choice.support?selected.sphinx?.serial!==choice.support:selected.id!==choice.species)){
+        reset();return note('物种或世界已变化，请重新核对。','error');
+      }
       ticket=null;committing=true;stop=false;onBusy(true);
       selectors.forEach(v=>v.inert=true);
       const done=[],seen=new Set(),total=choice.points.length;
@@ -1055,7 +1222,7 @@ window.CTWCreaturePicker=(()=>{
             uncertain=r?.submitted!==false;
             throw Error(r?.error||'物种、编号或出生点未能核实');
           }
-          seen.add(r.serial);done.push({p,serial:r.serial,after:r.after});
+          seen.add(r.serial);done.push({p,serial:r.serial,after:r.after,tail:r.nearby_tail});
           if(i+1<total)await new Promise(resolve=>setTimeout(resolve,110));
         }
       } catch(e) {
@@ -1064,7 +1231,10 @@ window.CTWCreaturePicker=(()=>{
       } finally {
         const pending=total-done.length-(uncertain?1:0);
         const exact=total===1&&done.length===1;
-        const summary=exact?(choice.body?'已核实本体 · ':'已生成 1 只')+choice.name+' #'+done[0].serial+' · 出生格 '+display(done[0].p):
+        const summary=exact?(choice.body?'已核实本体 · ':'已生成 1 只')+choice.name+' #'+done[0].serial+' · 出生格 '+display(done[0].p)+
+            (choice.species==='ww_shield_beetle'?(Number.isSafeInteger(done[0].tail)&&done[0].tail>0?
+              ' · 附近出现新尾部 #'+done[0].tail:' · 尾部暂未核实，请先查看游戏。'):
+             choice.species==='imp_cargo'?' · 未绑定货单，可观察自动拾取。':''):
           choice.name+' · 已确认 '+done.length+' / '+total+(uncertain?' · 第 '+attempted+' 点未确认':'')+
           (pending?' · '+pending+' 点未提交':'')+(issue?'。'+issue:'');
         releaseEditor();
@@ -1072,10 +1242,14 @@ window.CTWCreaturePicker=(()=>{
           // On interruption remove issued and uncertain steps from the draft.
           // Never silently queue them a second time. Keep the camera and layout
           // on complete success for the next explicit review.
-          if(total>1&&(stop||stage!=='verified')&&(done.length||uncertain)){
+          if(!choice.support&&total>1&&(stop||stage!=='verified')&&(done.length||uncertain)){
             planner?.remaining(choice.points.slice(done.length+(uncertain?1:0)));
           }
           const after=done.at(-1)?.after;
+          if(choice.support&&done.length){
+            const escort=catalog.find(p=>p.id===choice.species);
+            if(escort&&Number.isSafeInteger(after)&&after>=0){escort.count=after;drawList(false);}
+          }
           if(!emptyFilter&&selected.id===choice.species&&Number.isSafeInteger(after)&&after>=0){
             selected.count=after;
             if(after>0&&!selected.cross_world)selected.listed_here=true;
@@ -1085,8 +1259,17 @@ window.CTWCreaturePicker=(()=>{
           receipt.dataset.completed=String(done.length);
           if(exact)receipt.dataset.serial=String(done[0].serial);
           if(done.length||uncertain){
-            if(choice.body)receiptButton('刷新场景',()=>refresh.click(),'animal-site-refresh');
-            receiptButton('继续选点',()=>{reset();q('[data-placement-map]')?.focus({preventScroll:true});},'animal-continue');
+            if(exact&&choice.species==='imp_cargo'){
+              const actor={...done[0].p,id:choice.species,serial:done[0].serial};
+              if(!helpers.some(h=>h.serial===actor.serial))helpers.push(actor);
+              q('#cm-drops')?.remove();q('#cm-watch')?.remove();impControls();
+              receiptButton('观察搬运',()=>observe(actor.serial),'cm-follow',true);
+            }
+            if(exact&&choice.species==='scorpio_sphinx'){
+              const sphinxTarget={...done[0].p,serial:done[0].serial};
+              receiptButton('管理斯芬克斯',()=>onDone({pid:owner.pid,id:owner.world_session,sphinxTarget}),'animal-sphinx',true);
+            }else if(choice.body)receiptButton('刷新场景',()=>refresh.click(),'animal-site-refresh');
+            if(choice.species!=='scorpio_sphinx'&&!choice.support)receiptButton('继续选点',()=>{reset();q('[data-placement-map]')?.focus({preventScroll:true});},'animal-continue');
             receiptButton('关闭',()=>dialog.querySelector('[data-action="close-dialog"]')?.click(),'animal-dismiss');
             if(total>1){
               const details=element('details','cm-results');details.append(element('summary','','查看每个落点'));
@@ -1104,20 +1287,21 @@ window.CTWCreaturePicker=(()=>{
     }
     const watcher=new MutationObserver(()=>{
       if(dialog.isConnected)return;
-      clearTimeout(stageTimer);stop=true;planner?.destroy?.();watcher.disconnect();
+      clearTimeout(watchTimer);
+      clearTimeout(stageTimer);sphinx?.destroy();stop=true;planner?.destroy?.();watcher.disconnect();
     });
     watcher.observe(document.getElementById('overlay-root')||document.body,{childList:true,subtree:true});
     function filterChanged(){
       if(committing)return;
-      const choices=match().filter(c=>!ready.checked||c.enabled);
+      const choices=match().filter(c=>!ready.checked||selectable(c));
       if(!choices.length){
-        reset();emptyFilter=true;
+        endSphinx();reset();emptyFilter=true;
         q('#cm-name').textContent='没有匹配的生物';q('#cm-id').textContent='请更改分类或搜索条件';
         q('#cm-rule').textContent='';q('#cm-environment').textContent='没有可提交的落点';
         options.forEach(b=>b.disabled=true);
         editor.replaceChildren(element('div','cm-reason','更改筛选条件，或取消「仅可选」查看限制原因。'));
-      }else if(emptyFilter||!choices.some(c=>c.id===selected.id)){
-        emptyFilter=false;selected=choices[0];renderEditor();
+      }else if(emptyFilter||!choices.some(c=>c.id===activeRow.id)){
+        emptyFilter=false;chooseRow(choices[0]);renderEditor();
       }else reset();
       drawList();
     }
@@ -1138,11 +1322,11 @@ window.CTWCreaturePicker=(()=>{
       if(committing)return;
       reset();
       onDone({pid:owner.pid,id:owner.world_session,width:map.width,height:map.height,
-        mode,idSelected:selected.id,draft:planner?.state(),term:search.value,group:group.value,ready:ready.checked});
+        mode,idSelected:activeRow.id,draft:planner?.state(),term:search.value,group:group.value,ready:ready.checked});
     };
     q('.cm-title').append(refresh);
-    if(keep){search.value=keep.term;group.value=keep.group;ready.checked=keep.ready&&!!selected.enabled;}
-    if(!catalog.some(v=>v.enabled))ready.checked=false;
+    if(keep){search.value=keep.term;group.value=keep.group;ready.checked=keep.ready&&selectable(activeRow);}
+    if(!catalog.some(selectable))ready.checked=false;
     drawList();renderEditor();
     if(keep)filterChanged();
   }

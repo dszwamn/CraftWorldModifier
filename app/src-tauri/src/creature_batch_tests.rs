@@ -215,6 +215,56 @@ fn two_types_are_atomic_including_partial_second_target() {
     }
     let owner = world_session::World::new(42, "f".repeat(64)).unwrap();
     verify_batch(&mut mem, base, &owner);
+    verify_scene_batch(&mut mem, base, &owner);
+}
+
+fn verify_scene_batch(mem: &mut CopyOfRoster, base: u32, owner: &world_session::World) {
+    let mut extra = crate::pets::animals::RegistryTargets::new();
+    let mut picks = vec![];
+    for (id, addr, hp) in [
+        ("scorpio_sphinx", 0x190000, 450f32),
+        ("big_plant", 0x1a0000, 121.5f32),
+    ] {
+        mem.word(addr, hp.to_bits());
+        mem.word(addr + 4, (hp + 20.).to_bits());
+        let pick = CreatureSelection {
+            entry: format!("observed-{id}-1"),
+            id: id.into(),
+            category: "monster".into(),
+            vtable: "scene".into(),
+            object: format!("actor-{addr}"),
+            creature_token: format!("copy-{id}"),
+        };
+        picks.push(pick.clone());
+        extra.insert(
+            pick.entry.clone(),
+            crate::pets::animals::RegistryTarget {
+                pick,
+                hp_addr: addr,
+                scene_hp: Some(hp),
+            },
+        );
+    }
+    let before = mem.bytes.clone();
+    mem.writes.clear();
+    mem.word(0x1a0000, 0);
+    let rejected = commit_creature_batch(mem, base, owner, &picks, &extra, |_| Ok(()));
+    assert_eq!(rejected["ok"], false);
+    assert!(mem.writes.is_empty());
+    mem.bytes = before.clone();
+    mem.fail_at = Some(0x1a0000);
+    let fail = commit_creature_batch(mem, base, owner, &picks, &extra, |_| Ok(()));
+    assert_eq!(fail["rolled_back"], true);
+    assert_eq!(mem.bytes, before);
+    let ok = commit_creature_batch(mem, base, owner, &picks, &extra, |_| Ok(()));
+    assert_eq!(ok["zeros"], 2);
+    let mut expected = before;
+    for addr in [0x190000, 0x1a0000] {
+        for i in 0..4 {
+            expected.insert(addr + i, 0);
+        }
+    }
+    assert_eq!(mem.bytes, expected);
 }
 
 struct Capture<'a> {
@@ -294,6 +344,16 @@ fn extended_roster_copy_only() {
     };
     let report = super::get_creature_list();
     let shown = report["creatures"].as_array().unwrap();
+    let sample: Vec<_> = shown
+        .iter()
+        .filter(|r| {
+            matches!(
+                r["id"].as_str(),
+                Some("scorpio_sphinx" | "altar_shaman" | "altar_shaman_mods" | "big_plant")
+            )
+        })
+        .collect();
+    eprintln!("SPECIAL_ROWS {}", serde_json::json!(sample));
     let other = shown.iter().filter(|v| v["category"] == "other").count();
     let disabled = shown
         .iter()
@@ -328,7 +388,8 @@ fn extended_roster_copy_only() {
         assert!(mem.writes.is_empty());
     }
     picks.reverse();
-    mem.fail_at = Some(extra[&picks.last().unwrap().entry].hp_addr + 4);
+    let last = &extra[&picks.last().unwrap().entry];
+    mem.fail_at = Some(last.hp_addr + if last.scene_hp.is_some() { 0 } else { 4 });
     let failed = commit_creature_batch(&mut mem, base, &owner, &picks, &extra, |_| Ok(()));
     assert_eq!(failed["ok"], false);
     assert_eq!(failed["rolled_back"], true);
@@ -339,9 +400,13 @@ fn extended_roster_copy_only() {
     assert_eq!(actual["zeros"].as_u64(), Some(picks.len() as u64));
     let g = Game::new(&mut mem, base);
     for target in extra.values() {
-        assert_eq!(
-            g.read_secure_float(target.hp_addr, 0., 10000., 0.05),
-            Some(0.)
-        );
+        if target.scene_hp.is_some() {
+            assert_eq!(g.peek_bytes(target.hp_addr, 4), Some(vec![0; 4]));
+        } else {
+            assert_eq!(
+                g.read_secure_float(target.hp_addr, 0., 10000., 0.05),
+                Some(0.)
+            );
+        }
     }
 }

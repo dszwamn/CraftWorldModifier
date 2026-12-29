@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub(super) struct Catalog {
     pub(super) world_session: Option<String>,
+    pub(super) inventory_warning: Option<String>,
     pid: u32,
     prices: BTreeMap<String, Value>,
 }
@@ -52,6 +53,7 @@ impl Catalog {
         }
         Self {
             world_session: None,
+            inventory_warning: None,
             pid,
             prices,
         }
@@ -114,6 +116,7 @@ impl Catalog {
         let start = page.saturating_mul(size).min(total);
         json!({"ok":true,"pid":self.pid,"world_session":self.world_session,"includes_unpriced":true,"total":total,"page":page,"page_size":size,
             "rows":&rows[start..start.saturating_add(size).min(total)],
+            "inventory_warning":self.inventory_warning,
             "note":"售价或每包数量为零的商品也可重新设置。"})
     }
 }
@@ -123,6 +126,11 @@ mod tests {
     use super::*;
     fn item(id: &str, qty: i32, price: i32) -> Item {
         Item {
+            table: ctw_game::ItemTable {
+                start: 0,
+                count: 1,
+                stride: 0x298,
+            },
             index: 0,
             slot: 0,
             name_en: id.into(),

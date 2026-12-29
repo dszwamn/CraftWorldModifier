@@ -1,15 +1,30 @@
-//! Rectangular live edits. The caller supplies values of the selected
+//! Live edits of a rectangle or a normalized list of horizontal runs.
+//! The caller supplies values of the selected
 //! fields in row-major order. Derive affected cells here before any writes.
 use super::*;
 use std::sync::atomic::AtomicU64;
 
-#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Bounds {
     left: u32,
     top: u32,
     right: u32,
     bottom: u32,
+    // Absent for a full rectangle. Never reinterpret a malformed mask as
+    // a request for all the cells inside its bounding box.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_runs"
+    )]
+    runs: Option<Vec<[u32; 3]>>,
+}
+
+fn read_runs<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<Vec<[u32; 3]>>, D::Error> {
+    Vec::<[u32; 3]>::deserialize(de).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -62,7 +77,7 @@ impl Undo {
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Bounds {
-    fn dimensions(self, dims: MapDimensions) -> Result<(usize, usize)> {
+    fn dimensions(&self, dims: MapDimensions) -> Result<(usize, usize)> {
         if self.right < self.left || self.bottom < self.top {
             return Err("框选范围无效".into());
         }
@@ -72,7 +87,49 @@ impl Bounds {
         }
         .address(dims)?;
         let width = (self.right - self.left + 1) as usize;
-        Ok((width, width * (self.bottom - self.top + 1) as usize))
+        let rectangle = width
+            .checked_mul((self.bottom - self.top + 1) as usize)
+            .ok_or("选区过大")?;
+        let Some(runs) = &self.runs else {
+            return Ok((width, rectangle));
+        };
+        let invalid = "多选范围不完整、重复或超出边界，请重新框选";
+        if runs.is_empty()
+            || runs.len() > rectangle
+            || runs[0][0] != self.top
+            || runs[runs.len() - 1][0] != self.bottom
+        {
+            return Err(invalid.into());
+        }
+        let (mut prev, mut size, mut left, mut right) = (None, 0usize, self.right, self.left);
+        for &[y, a, b] in runs {
+            if a > b
+                || a < self.left
+                || b > self.right
+                || y < self.top
+                || y > self.bottom
+                || prev.is_some_and(|(row, end): (u32, u32)| {
+                    y < row || y == row && a <= end.saturating_add(1)
+                })
+            {
+                return Err(invalid.into());
+            }
+            size = size.checked_add((b - a + 1) as usize).ok_or(invalid)?;
+            left = left.min(a);
+            right = right.max(b);
+            prev = Some((y, b));
+        }
+        if left != self.left || right != self.right || size >= rectangle {
+            return Err(invalid.into());
+        }
+        Ok((width, size))
+    }
+
+    fn spans(&self) -> impl Iterator<Item = [u32; 3]> + '_ {
+        let full = (self.top..=self.bottom)
+            .take_while(|_| self.runs.is_none())
+            .map(|y| [y, self.left, self.right]);
+        full.chain(self.runs.iter().flatten().copied())
     }
 }
 
@@ -170,7 +227,7 @@ impl Plan {
         }
         Ok(new)
     }
-    // Read the complete rectangle before the first change, including source
+    // Read all selected cells before the first change, including source
     // mismatches. There is no caller-provided list of arbitrary destinations.
     fn prepare(
         &self,
@@ -178,14 +235,12 @@ impl Plan {
         dims: MapDimensions,
         edit: &Editor,
     ) -> Result<Vec<Change>> {
-        let (width, _) = self.check(dims, edit)?;
+        self.check(dims, edit)?;
         let mut output = Vec::with_capacity(self.changes);
         let mut index = 0;
-        for row in self.bounds.top..=self.bounds.bottom {
-            let start = Point {
-                row,
-                col: self.bounds.left,
-            };
+        for [row, left, right] in self.bounds.spans() {
+            let start = Point { row, col: left };
+            let width = (right - left + 1) as usize;
             let address = start.address(dims)?;
             let buf = m
                 .read(address, width * BYTES)
@@ -196,7 +251,7 @@ impl Plan {
                 let old = bytes.try_into().unwrap();
                 let point = Point {
                     row,
-                    col: self.bounds.left + dx as u32,
+                    col: left + dx as u32,
                 };
                 let new = self.change(point, old, index)?;
                 index += 1;
@@ -373,7 +428,7 @@ fn run_batches<M: MemorySource, G>(
     ))
 }
 
-fn receipt(bounds: Bounds, size: usize, changes: &[Change]) -> Value {
+fn receipt(bounds: &Bounds, size: usize, changes: &[Change]) -> Value {
     let mut counts = [0usize; 4];
     for c in changes {
         for (k, range) in [0..2, 2..4, 12..13, 8..9].into_iter().enumerate() {
@@ -400,7 +455,7 @@ pub(super) fn apply<M: MemorySource, G>(
         plan.verify_targets(m, dims, edit)?;
         Ok(frame)
     })?;
-    let mut result = receipt(plan.bounds, size, &entries);
+    let mut result = receipt(&plan.bounds, size, &entries);
     if !entries.is_empty() {
         for c in &entries {
             edit.remember(c);
@@ -428,7 +483,7 @@ pub(super) fn undo<M: MemorySource, G>(
         .as_ref()
         .filter(|u| u.id == id)
         .ok_or("上一次范围记录已变化")?;
-    let bounds = record.bounds;
+    let bounds = record.bounds.clone();
     let (_, size) = bounds.dimensions(dims)?;
     let mut entries = Vec::with_capacity(record.changes.len());
     for batch in record.changes.chunks(MAP_SAFE_EDIT_LIMIT) {
@@ -447,7 +502,7 @@ pub(super) fn undo<M: MemorySource, G>(
         edit.remember(c);
     }
     edit.undo_area = None;
-    Ok(receipt(bounds, size, &entries))
+    Ok(receipt(&bounds, size, &entries))
 }
 // Keep the former command names for desktop integrations, but require the
 // same expected fields and world identity as a rectangle. No blind row writes.
@@ -460,6 +515,7 @@ pub(crate) enum Whole {
 fn check_world_request(plan: &Plan, dims: MapDimensions, kind: Whole) -> Result<()> {
     if dims.2 < 1
         || dims.3 < 1
+        || plan.bounds.runs.is_some()
         || plan.bounds.left != 0
         || plan.bounds.top != 0
         || plan.bounds.right != dims.2 as u32 - 1

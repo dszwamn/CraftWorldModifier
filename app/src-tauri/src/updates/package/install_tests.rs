@@ -389,7 +389,8 @@ fn verify_local_release_with_included_key() {
         json!({"name":name,"size":fs::metadata(path).unwrap().len(),"browser_download_url":super::super::feed::asset_url(&tag,name)})
     });
     let release = json!({"tag_name":tag,"assets":assets});
-    let prior = Version::new(2, 0, 0);
+    // v2.1.0 was the first public build with the built-in verification key.
+    let prior = Version::new(2, 1, 0);
     let staged = stage_with_reader(&source, &release, &prior, |address, limit, _| {
         let asset = address.rsplit('/').next().unwrap();
         assert!([

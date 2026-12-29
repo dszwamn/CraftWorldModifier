@@ -120,6 +120,7 @@ fn replay(dims: MapDimensions, raw: Vec<u8>) {
         top: 0,
         right: dims.2 as u32 - 1,
         bottom: dims.3 as u32 - 1,
+        runs: None,
     };
     for (mode, f, b, fog) in [
         (Mode::Fill, Some(material), None, None),
@@ -158,7 +159,7 @@ fn replay(dims: MapDimensions, raw: Vec<u8>) {
         }
         let plan = Plan {
             mode,
-            bounds,
+            bounds: bounds.clone(),
             changes,
             water: None,
             explored: fog,

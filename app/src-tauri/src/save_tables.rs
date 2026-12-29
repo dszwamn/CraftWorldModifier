@@ -101,3 +101,52 @@ pub(crate) fn grid_part<'a>(original: &[u8], reviewed: &'a [u8]) -> Result<Cow<'
     }
     Ok(Cow::Owned(grid))
 }
+
+#[cfg(test)]
+mod mod_inventory_tests {
+    use super::*;
+
+    fn fixture(first: &str, money: &str) -> Vec<u8> {
+        let mut raw = SAVE_MAGICS[0].to_le_bytes().to_vec();
+        raw.extend(SAVE_VERSION.to_le_bytes());
+        raw.extend(60u32.to_le_bytes());
+        for i in 0..60i32 {
+            let id = match i {
+                0 => first.into(),
+                1 => "stone".to_owned(),
+                2 => "dirt".to_owned(),
+                3 => "wood".to_owned(),
+                4 => money.into(),
+                10 => "工坊:夜灯.1".to_owned(),
+                _ => format!("supply_{i}"),
+            };
+            raw.extend((id.len() as u32 + 1).to_le_bytes());
+            raw.extend(id.as_bytes());
+            raw.push(0);
+            raw.extend(i.to_le_bytes());
+            raw.extend([172; 10]);
+        }
+        raw
+    }
+
+    #[test]
+    fn complete_mod_first_chain_preserves_utf8_offsets_and_rejects_false_candidates() {
+        for first in ["sand", "模组:饰品"] {
+            let bytes = fixture(first, "money");
+            let rows = save_table(&bytes, false).unwrap();
+            assert_eq!(rows.len(), 60);
+            assert_eq!(rows[10].id, "工坊:夜灯.1");
+            assert_eq!(inventory_start(&rows).unwrap(), 8);
+            let offset = rows[10].payload;
+            let mut copy = bytes.clone();
+            copy[offset..offset + 4].copy_from_slice(&876i32.to_le_bytes());
+            assert_eq!(save_table(&copy, false).unwrap()[10].value, 876);
+            assert_eq!(save_table(&bytes, false).unwrap()[10].value, 10);
+            assert!(save_table(&bytes[..bytes.len() - 1], false).is_err());
+            let mut another = bytes;
+            another.extend(fixture("test", "money"));
+            assert!(save_table(&another, false).is_err());
+        }
+        assert!(save_table(&fixture("test", "not_money"), false).is_err());
+    }
+}

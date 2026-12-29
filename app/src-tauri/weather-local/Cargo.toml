@@ -1,0 +1,18 @@
+[package]
+name = "ctw-weather-local"
+version = "0.4.0"
+edition = "2021"
+description = "Craft The World local weather adapter (Steam 27594712)"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+    "Win32_System_Memory",
+] }

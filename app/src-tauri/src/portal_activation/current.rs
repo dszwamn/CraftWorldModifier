@@ -13,6 +13,7 @@ use std::{
 };
 mod operation;
 mod snapshot;
+pub(crate) const LEVEL_PORTAL_CLASS: u32 = snapshot::CLASS;
 #[cfg(test)]
 mod tests;
 pub(crate) use operation::{Action, Inputs, Step};

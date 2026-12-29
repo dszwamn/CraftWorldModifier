@@ -10,8 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod catalog;
 mod encounter;
 mod habitat;
+pub(crate) mod hauling;
+pub(crate) mod forge;
 use crate::world_objects::encounters;
 mod routes;
+pub(crate) mod sphinx;
 use crate::special_entities::recruitment;
 pub(in crate::pets) use encounter::verify_site;
 use routes::{route, Route};
@@ -73,7 +76,7 @@ pub(crate) fn named_roster(p: &mut LiveProcess, actors: &[CreatureRow], display:
     if p.read_only_build() != Some(STEAM_27594712) {
         return;
     }
-    let Ok(rows) = snapshot_from(p, actors) else {
+    let Ok((rows, scene)) = with_scene(p, actors) else {
         return;
     };
     let original: HashSet<_> = actors.iter().map(|r| r.object).collect();
@@ -95,13 +98,13 @@ pub(crate) fn named_roster(p: &mut LiveProcess, actors: &[CreatureRow], display:
             && r.identified()
             && r.serial.is_some_and(|n| occurrences.get(&n) == Some(&1))
         {
-            item["species_name"] = json!(profile.name);
+            item["species_name"] = json!(profile.display_name());
             item["species_id"] = json!(profile.id);
         }
     }
     // A name and a position alone only grant a map marker. For a batch
     // operation the game must also identify the very same live individual.
-    let eligible = registry_targets(p, actors, &rows).unwrap_or_default();
+    let eligible = registry_targets(p, actors, &rows, scene.as_ref()).unwrap_or_default();
     for r in &rows {
         if original.contains(&r.object) || !r.identified() {
             continue;
@@ -127,7 +130,7 @@ pub(crate) fn named_roster(p: &mut LiveProcess, actors: &[CreatureRow], display:
         let accepted = eligible.get(&key).map(|v| &v.pick);
         display.push(json!({
             "entry":key, "id":profile.id,"species_id":profile.id,
-            "name":profile.name,"species_name":profile.name,"serial":serial,
+            "name":profile.display_name(),"species_name":profile.display_name(),"serial":serial,
             "category":actor_category(profile),"hp":hp,"col":c.col,"row":c.row,
             "object":accepted.map(|v|&v.object),"vtable":accepted.map(|v|&v.vtable),
             "creature_token":accepted.map(|v|&v.creature_token),
@@ -151,6 +154,8 @@ fn actor_category(profile: &catalog::Profile) -> &'static str {
 pub(crate) struct RegistryTarget {
     pub(crate) pick: crate::CreatureSelection,
     pub(crate) hp_addr: u32,
+    // Only scene actors verified by the registered encounter reader use plain HP.
+    pub(crate) scene_hp: Option<f32>,
 }
 pub(crate) type RegistryTargets = BTreeMap<String, RegistryTarget>;
 
@@ -158,6 +163,7 @@ fn registry_targets(
     p: &mut LiveProcess,
     actors: &[CreatureRow],
     rows: &[Observation],
+    scene: Option<&encounters::Scene>,
 ) -> Result<RegistryTargets, String> {
     let mut out = RegistryTargets::new();
     if p.read_only_build() != Some(STEAM_27594712) {
@@ -167,6 +173,16 @@ fn registry_targets(
     let dims = crate::map_dimensions(p, base)?;
     let members = creature_registry(p)?;
     let primary: HashSet<_> = actors.iter().map(|v| v.object).collect();
+    let sites = if rows.iter().any(|r| {
+        matches!(
+            r.species,
+            Some("altar_shaman" | "altar_shaman_mods" | "scorpio_sphinx")
+        )
+    }) {
+        encounters::sites(p, dims).ok()
+    } else {
+        None
+    };
     let mut serials = BTreeMap::new();
     for r in rows {
         if let Some(id) = r.serial {
@@ -180,49 +196,101 @@ fn registry_targets(
         if !r.identified() || primary.contains(&r.object) || serials.get(&serial) != Some(&1) {
             continue;
         }
-        let Ok(species) = Species::parse(name) else {
-            continue;
-        };
-        let profile = species.profile();
-        if route(profile).is_some() {
-            continue;
-        } // Placement never grants health-edit authority.
-        let secure_actor = match r.mob {
-            Some((component, _)) => {
-                profile.ai == "BaseMob"
-                    && r.object.checked_add(PET_COMPONENT_OFFSET) == Some(component)
+        let Some(profile) = entry(name) else { continue };
+        let (hp_addr, scene_hp) = if matches!(name, "big_plant" | "scorpio_sphinx") {
+            let Some(scene) = scene else { continue };
+            let Some(actor) = scene
+                .actors
+                .iter()
+                .find(|v| v.serial == serial && v.object == r.object && v.name == name)
+            else {
+                continue;
+            };
+            if r.mob != Some((actor.object, actor.hp)) || scene.uncertain.contains(name) {
+                continue;
             }
-            None => profile.ai == "fish" && species.wet(),
+            if name == "scorpio_sphinx"
+                && (scene.base
+                    || !sites.as_ref().is_some_and(|s| !s.temple)
+                    || !sphinx::standalone_for_batch(p, dims, actor))
+            {
+                continue;
+            }
+            let Some(slot) = actor.object.checked_add(encounters::ACTOR_HP as u32) else {
+                continue;
+            };
+            (slot, Some(actor.hp))
+        } else {
+            let Ok(species) = Species::picker(name) else {
+                continue;
+            };
+            let shaman = matches!(name, "altar_shaman" | "altar_shaman_mods");
+            if shaman {
+                if !sites.as_ref().is_some_and(|s| !s.altar)
+                    || !scene.is_some_and(|s| {
+                        r.object.checked_add(0x4c).is_some_and(|go| {
+                            s.shaman_objects.iter().filter(|&&x| x == go).count() == 1
+                        })
+                    })
+                {
+                    continue;
+                }
+            } else if Species::parse(name).is_err() || route(profile).is_some() {
+                continue;
+            } // Placement never grants health-edit authority.
+            let secure_actor = match r.mob {
+                Some((component, _)) => {
+                    profile.ai == "BaseMob"
+                        && r.object.checked_add(PET_COMPONENT_OFFSET) == Some(component)
+                }
+                None => {
+                    (profile.ai == "fish" && species.wet())
+                        || (shaman && profile.ai == "altar_shaman")
+                }
+            };
+            if !secure_actor
+                || !members.contains(&r.object)
+                || lifecycle::serial_for(p, r.object, dims.1) != Some(serial)
+                || !lifecycle::not_leaving(p, r.object)
+                || registered_name(p, r.object).as_deref() != Some(name)
+                || !verified_pet_health(p, r.object).is_some_and(|(v, _)| v > 0.)
+                || lifecycle::serial_for(p, r.object, dims.1) != Some(serial)
+            {
+                continue;
+            }
+            let Some(hp_addr) = r.object.checked_add(PET_HEALTH_OFFSET) else {
+                continue;
+            };
+            (hp_addr, None)
         };
-        if !secure_actor
-            || !members.contains(&r.object)
-            || lifecycle::serial_for(p, r.object, dims.1) != Some(serial)
-            || !lifecycle::not_leaving(p, r.object)
-            || registered_name(p, r.object).as_deref() != Some(name)
-            || !verified_pet_health(p, r.object).is_some_and(|(v, _)| v > 0.)
-            || lifecycle::serial_for(p, r.object, dims.1) != Some(serial)
-        {
-            continue;
-        }
-        let Some(hp_addr) = r.object.checked_add(PET_HEALTH_OFFSET) else {
-            continue;
+        let layout = if scene_hp.is_some() {
+            "scene"
+        } else {
+            "registry"
         };
         let key = format!("observed-{}-{}", name, serial);
         let pick = crate::CreatureSelection {
             entry: key.clone(),
             object: format!("actor-{serial}"),
-            vtable: "registry".into(),
+            vtable: layout.into(),
             id: name.into(),
             category: actor_category(profile).into(),
             creature_token: crate::save_snapshots::digest(
                 format!(
-                    "registry/{}/{}/{}/{}/{}/{}",
+                    "{layout}/{}/{}/{}/{}/{}/{}",
                     p.pid, dims.1, r.object, serial, profile.ai, name
                 )
                 .as_bytes(),
             ),
         };
-        out.insert(key, RegistryTarget { pick, hp_addr });
+        out.insert(
+            key,
+            RegistryTarget {
+                pick,
+                hp_addr,
+                scene_hp,
+            },
+        );
     }
     if !crate::map_source_unchanged(p, base, dims) {
         return Err("生物所属世界变化，请刷新".into());
@@ -233,8 +301,8 @@ fn registry_targets(
 pub(crate) fn batch_roster(p: &mut LiveProcess) -> Result<RegistryTargets, String> {
     let base = p.base;
     let (actors, _) = Game::new(p, base).scan_creatures_with_diagnostics()?;
-    let rows = snapshot_from(p, &actors)?;
-    registry_targets(p, &actors, &rows)
+    let (rows, scene) = with_scene(p, &actors)?;
+    registry_targets(p, &actors, &rows, scene.as_ref())
 }
 
 fn snapshot_from(p: &mut LiveProcess, actors: &[CreatureRow]) -> Result<Vec<Observation>, String> {
@@ -360,6 +428,26 @@ pub(super) struct Baseline {
     rows: Vec<Observation>,
 }
 impl Baseline {
+    // Presence near a new body is useful evidence; it is not a proof of
+    // ownership. Reject ambiguous candidates and previously known serials.
+    fn tail_candidate(&self, rows: &[Observation]) -> Option<u32> {
+        if self.species.id() != "ww_shield_beetle" {
+            return None;
+        }
+        let mut new = rows.iter().filter(|r| {
+            r.species == Some("ww_shield_beetle_tail")
+                && r.identified()
+                && r.pos.is_some_and(|c| {
+                    c.col.abs_diff(self.cell.col) <= 4 && c.row.abs_diff(self.cell.row) <= 2
+                })
+                && !self
+                    .rows
+                    .iter()
+                    .any(|v| v.serial == r.serial || v.object == r.object)
+        });
+        let id = new.next()?.serial?;
+        new.next().is_none().then_some(id)
+    }
     pub(super) fn subject(&self) -> Species {
         self.species
     }
@@ -533,7 +621,13 @@ impl Survey {
                     let Some(plan) = &self.plan else {
                         return Some("未核实场景和固定物件，请刷新生物目录。".into());
                     };
-                    if let Some(why) = plan.reason(mode, &self.definitions, live, &self.occupants) {
+                    if let Some(why) = plan.reason(
+                        p.id.as_str(),
+                        mode,
+                        &self.definitions,
+                        live,
+                        &self.occupants,
+                    ) {
                         return Some(why);
                     }
                 }
@@ -728,6 +822,7 @@ fn survey(p: &mut LiveProcess, session: &PetSession) -> Result<Survey, String> {
 }
 fn describe(s: &Survey) -> Value {
     let counts = counts(&s.occupants);
+    let current_sphinx = sphinx::listed(&s.occupants);
     let registry=book().iter().map(|p|{
         let count=counts.get(p.id.as_str()).copied().unwrap_or(0);
         let problem=s.restriction(p,count);
@@ -741,8 +836,10 @@ fn describe(s: &Survey) -> Value {
         // A missing pack and an unsupported world require different guidance.
         let elsewhere=problem.is_some() && p.reason(&s.definitions,count,s.name_scope.is_some()).is_none();
         json!({
-            "id":p.id,"name":p.name,"kind":mode.map_or(p.kind.as_str(),|r|r.category(p)),"source":p.source,
+            "id":p.id,"name":p.display_name(),
+            "kind":if p.id=="hero_werewolf"{"hero"}else{mode.map_or(p.kind.as_str(),|r|r.category(p))},"source":p.source,
             "habitat":match mode{Some(Route::Encounter(rule))=>rule.key(),Some(Route::Burrow)=>"cave",_=>""},
+            "sphinx":if p.id=="scorpio_sphinx"{current_sphinx.as_ref()}else{None},
             "area":place.map(|r|r.area()),"site_hint":place.map(|r|r.hint()),
             "notice":notice,"single_only":p.single(),
             "mod":p.external,"listed":p.listed,"count":count,
@@ -760,6 +857,21 @@ pub(crate) fn get_ground_animal_map(pid: u32, world_session: String) -> Value {
         let owner = session(&mut p, pid, &world_session)?;
         let info = survey(&mut p, &owner)?;
         let available = info.terrain.iter().filter(|c| **c == b'+').count();
+        let helpers: Vec<_> = info
+            .occupants
+            .iter()
+            .filter(|a| {
+                a.identified()
+                    && matches!(
+                        a.species,
+                        Some("imp_cargo" | "altar_shaman" | "altar_shaman_mods")
+                    )
+            })
+            .filter_map(|a| {
+                let c = a.pos?;
+                Some(json!({"id":a.species,"serial":a.serial,"col":c.col,"row":c.row}))
+            })
+            .collect();
         let gate = info.gate.map(|p| json!({"col":p.col,"row":p.row}));
         let mut names = describe(&info);
         let hero_terrain = describe_heroes(&mut p, &owner, &info, &mut names);
@@ -772,7 +884,7 @@ pub(crate) fn get_ground_animal_map(pid: u32, world_session: String) -> Value {
             "cave_terrain":text(info.cave)?,"sites":info.plan.map(|plan|plan.masks),"water_terrain":text(info.water)?,"headroom":text(info.headroom)?,
             "available":available,"counts":counts,"catalog":names,"gate":gate,"max_points":LIMIT,
             "fauna":info.fauna.key,"fauna_name":info.fauna.name,"live_fauna":info.active.is_some(),
-            "nearby":info.nearby.iter().map(|c|[c.col,c.row]).collect::<Vec<_>>()}),
+            "helpers":helpers,"nearby":info.nearby.iter().map(|c|[c.col,c.row]).collect::<Vec<_>>()}),
         )
     })();
     result.unwrap_or_else(|error| json!({"ok":false,"error":error}))
@@ -817,6 +929,7 @@ pub(super) fn confirm(
     }
     let mut reason = "未在活动名单中读到返回的生物";
     let mut matched = None;
+    let mut tail_seen = None;
     let limit = Instant::now() + Duration::from_secs(2);
     while Instant::now() < limit {
         world(p, session).map_err(SpawnFailure::submitted)?;
@@ -850,17 +963,35 @@ pub(super) fn confirm(
                 }
                 reason = "尚未在不同游戏帧确认同一只生物，请检查游戏是否暂停";
                 if let Some(clock) = pet_clock(p, daytime) {
-                    if matched.is_some_and(|(old, id)| old != clock && id == serial) {
+                    let shield = baseline.species.id() == "ww_shield_beetle";
+                    // Wait for the game's Start callback to create the companion.
+                    // A detached tail is never submitted as a second spawn.
+                    let tail = if shield {
+                        baseline.tail_candidate(&rows)
+                    } else {
+                        None
+                    };
+                    let confirmed_tail = tail.filter(|v| {
+                        Some(*v) == tail_seen && matched.is_some_and(|(old, _)| old != clock)
+                    });
+                    if matched.is_some_and(|(old, id)| old != clock && id == serial)
+                        && (!shield
+                            || confirmed_tail.is_some()
+                            || Instant::now() + Duration::from_millis(650) >= limit)
+                    {
                         world(p, session).map_err(SpawnFailure::submitted)?;
                         return Ok(
                             json!({"ok":true,"submitted":true,"state":"verified","generated":1,
-                           "species":baseline.species.id(),"serial":serial,
+                           "species":baseline.species.id(),"serial":serial,"nearby_tail":confirmed_tail,
                            "col":baseline.cell.col,"row":baseline.cell.row,
                            "before":baseline.count(),"after":rows.iter().filter(|r|r.matches(baseline.species)).count(),
                            "world_session":session.world_session,"pid":session.pid}),
                         );
                     }
-                    matched = Some((clock, serial));
+                    if tail_seen != tail || matched.is_none() {
+                        tail_seen = tail;
+                        matched = Some((clock, serial));
+                    }
                 }
             }
         }
@@ -876,6 +1007,7 @@ pub(super) fn confirm(
 #[derive(Clone)]
 struct Choice {
     session: PetSession,
+    support: Option<sphinx::Support>,
     guest: Option<Guest>,
     species: Species,
     points: Vec<PetCell>,
@@ -930,8 +1062,11 @@ impl Choice {
     }
 }
 
+// Previews share a single confirmation slot. Reviewing a different actor,
+// placement or action invalidates even a previous batch in progress.
 enum Ticket {
     Creature(Choice),
+    Sphinx(sphinx::actions::Review),
     Hero {
         owner: PetSession,
         species: &'static str,
@@ -1030,6 +1165,17 @@ pub(crate) fn preview_ground_animal(
     world_session: String,
     points: Option<Vec<PetCell>>,
 ) -> Value {
+    prepare_animal(species, target, pid, world_session, points, None)
+}
+
+fn prepare_animal(
+    species: String,
+    target: PetCell,
+    pid: u32,
+    world_session: String,
+    points: Option<Vec<PetCell>>,
+    support: Option<sphinx::Target>,
+) -> Value {
     let result = (|| -> Result<Value, String> {
         let _lock = PET_LOCK.try_lock().map_err(|_| "生物操作正在进行")?;
         let mut active = CHOICE.lock().map_err(|_| "选点状态不可用")?;
@@ -1070,6 +1216,9 @@ pub(crate) fn preview_ground_animal(
         let owner = session(&mut p, pid, &world_session)?;
         let scene = survey(&mut p, &owner)?;
         let before = scene.check_kind(species)?;
+        let support = support
+            .map(|boss| sphinx::Support::review(&mut p, &owner, boss, species, &points))
+            .transpose()?;
         let mut floors = Vec::new();
         for (i, &c) in points.iter().enumerate() {
             let j = scene
@@ -1094,6 +1243,7 @@ pub(crate) fn preview_ground_animal(
             .and_then(|rule| scene.plan.as_ref().map(|plan| plan.notice(rule)));
         *active = Some(Ticket::Creature(Choice {
             session: owner,
+            support,
             guest,
             species,
             points,
@@ -1155,11 +1305,15 @@ pub(crate) fn spawn_ground_animal(
                 return Ok(town.commit(&mut p, &site)?);
             }
             Ticket::Creature(plan) => plan,
+            Ticket::Sphinx(_) => return Err("本次确认是本体动作，请重新核对落点".into()),
         };
         let species = Species::picker(&species)?;
         let mut p = attach()?;
         let owner = session(&mut p, pid, &world_session)?;
         selected.accept(&owner, species, index.unwrap_or(0), target, ticket)?;
+        if let Some(guard) = &selected.support {
+            guard.verify(&mut p, &owner, species, target)?;
+        }
         let mut receipt = spawn_selected_current(
             &mut p,
             Subject::Animal(species, selected.guest),
@@ -1428,6 +1582,7 @@ mod tests {
         let b = PetCell { col: 11, row: 8 };
         let mut request = Choice {
             session: s.clone(),
+            support: None,
             guest: None,
             species: z,
             points: vec![a, a],
@@ -1708,5 +1863,107 @@ mod tests {
             assert_eq!(check["ok"], true, "{check}");
         }
         *CHOICE.lock().unwrap() = None;
+    }
+}
+
+#[cfg(test)]
+mod associated_tests {
+    use super::*;
+    #[test]
+    fn carrier_requires_its_own_original_movement_and_art() {
+        let def = r#"<creature name="imp_cargo"><params><ai value="imp"/><cargo_speed value="60"/><empty_speed value="80"/>
+           <height value="30"/><width value="30"/><path_code value="777"/></params>
+           <animations><state name="idle" ani="imp_cargo\fly_empty"/><state name="move" ani="imp_cargo\fly_carry"/>
+           <state name="action" ani="imp_cargo\take"/></animations></creature>"#;
+        let verify = |text: &str| {
+            let x = roxmltree::Document::parse(text).unwrap();
+            Route::Carrier.verify(x.root_element(), false)
+        };
+        assert!(verify(def));
+        assert!(!verify(&def.replace("imp_cargo", "imp")));
+        assert!(!verify(&def.replace("777", "666")));
+        assert!(!verify(&def.replace("idle", "other")));
+    }
+    #[test]
+    fn never_count_old_or_ambiguous_tail_as_new() {
+        let c = PetCell { col: 8, row: 12 };
+        let tail = |id| Observation {
+            object: id + 100,
+            serial: Some(id),
+            species: Some("ww_shield_beetle_tail"),
+            pos: Some(c),
+            alive: true,
+            mob: None,
+        };
+        let b = Baseline {
+            species: Species::picker("ww_shield_beetle").unwrap(),
+            rows: vec![tail(1)],
+            cell: c,
+            name_scope: None,
+            guest: None,
+        };
+        assert_eq!(b.tail_candidate(&[tail(1)]), None);
+        assert_eq!(b.tail_candidate(&[tail(1), tail(2)]), Some(2));
+        assert_eq!(b.tail_candidate(&[tail(2), tail(3)]), None);
+        let mut far = tail(9);
+        far.pos = Some(PetCell { col: 80, row: 12 });
+        assert_eq!(b.tail_candidate(&[far]), None);
+    }
+
+    #[test]
+    #[ignore = "single-player read-only placement review; does not submit"]
+    fn linked_placement_previews_only() {
+        let mut p = attach().unwrap();
+        let owner = read_pet_session(&mut p).unwrap();
+        let info = survey(&mut p, &owner).unwrap();
+        let rows = describe(&info);
+        println!(
+            "SHAMAN_ONLY {:?}",
+            info.occupants
+                .iter()
+                .filter(|o| matches!(o.species, Some("altar_shaman" | "altar_shaman_mods")))
+                .map(|o| (o.species, o.serial, o.pos))
+                .collect::<Vec<_>>()
+        );
+        for name in [
+            "imp_cargo",
+            "ww_shield_beetle",
+            "altar_shaman",
+            "altar_shaman_mods",
+        ] {
+            let item = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == name)
+                .unwrap();
+            if item["enabled"] != true {
+                println!("{} blocked {}", name, item["reason"]);
+                continue;
+            }
+            let kind = Species::picker(name).unwrap();
+            let candidate = (0..info.terrain.len())
+                .map(|i| PetCell {
+                    col: i as i32 % info.w,
+                    row: i as i32 / info.w,
+                })
+                .filter(|&c| info.validate(kind, c).is_ok())
+                .min_by_key(|c| c.col.abs_diff(150) + c.row.abs_diff(30))
+                .unwrap();
+            let v = preview_ground_animal(
+                name.to_owned(),
+                candidate,
+                owner.pid,
+                owner.world_session.clone(),
+                None,
+            );
+            println!(
+                "PREVIEW {} ({},{}) {} {}",
+                name, candidate.col, candidate.row, v["ok"], v["error"]
+            );
+            assert_eq!(v["ok"], true);
+            assert_eq!(v["species"], name);
+            assert_eq!(v["points"].as_array().unwrap().len(), 1);
+        }
     }
 }

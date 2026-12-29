@@ -1,5 +1,5 @@
 // Coordinates, drawing and pointer hit tests use the same fitted, square grid.
-window.CTWMapViewport=function({state,view,data,active,blocks,select,sample,paintRoom,pins,edit,readScenery}) {
+window.CTWMapViewport=function({state,view,data,active,blocks,select,sample,paintRoom,pins,edit,readScenery,onSceneDraw}) {
   const EMPTY=65535, clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
   const q=s=>document.querySelector(s);
   let cached=null, observed=null, raf=0,hover=null;
@@ -399,8 +399,9 @@ window.CTWMapViewport=function({state,view,data,active,blocks,select,sample,pain
       ctx.beginPath();ctx.moveTo(x,y-7*k);ctx.lineTo(x+6*k,y);ctx.lineTo(x,y+7*k);ctx.lineTo(x-6*k,y);
       ctx.closePath();ctx.fillStyle='#6ae8de';ctx.fill();ctx.strokeStyle='#14252a';ctx.lineWidth=1.4*k;ctx.stroke();
     }
-    const a=view.area;
-    if(a){
+    const a=view.drag?.draft!==undefined?view.drag.draft:view.area;
+    if(a?.runs)window.CTWMapSelection.outline(ctx,a,s,k);
+    else if(a){
       const x=a.left*s,y=a.top*s,w=(a.right-a.left+1)*s,h=(a.bottom-a.top+1)*s;
       ctx.fillStyle='#ffca522e';ctx.fillRect(x,y,w,h);
       ctx.lineWidth=3*k;ctx.strokeStyle='#402918';ctx.strokeRect(x,y,w,h);
@@ -446,6 +447,7 @@ window.CTWMapViewport=function({state,view,data,active,blocks,select,sample,pain
         :view.texture!==false&&f.size/k<7
         ?'放大看材质'+(edit()?' · 右键取样':' · 滚轮缩放')
         :edit()?'单击选格 · 右键取样':'滚轮缩放 · 单击选格';
+    onSceneDraw?.();
     if(hover)showHover(hover);
   }
   function clearHover(){
@@ -544,5 +546,17 @@ window.CTWMapViewport=function({state,view,data,active,blocks,select,sample,pain
   function previewTerrain(ctx,d,{left,top,s,w,h}){
     base(ctx,d,{x:-left*s,y:-top*s,size:s,width:d.width*s,height:d.height*s},'both',false,w,h,1);
   }
-  return {at,pan,draw,queue,overview,reset,previewTerrain,sampleAt,refreshObjects(){scenery=caveMap=null;}};
+  // Sprite coverage is only a discovery hint. Actual removal is always
+  // by one freshly checked object at its registered anchor, never by pixels.
+  function objectsIn(area,selection){
+    const d=data();
+    if(!area||!d||!objectLayer()||scenery?.map!==d)return [];
+    if(selection.size(area)===1){
+      const i=area.top*d.width+area.left;
+      if(view.fog&&!d.explored[i])return [];
+      return [...new Set([...(scenery.cells.get(i)||[]),...(view.texture!==false?(scenery.hit.get(i)||[]):[])])];
+    }
+    return scenery.rows.filter(o=>(!view.fog||d.explored[o.i])&&selection.contains(area,o));
+  }
+  return {at,pan,draw,queue,overview,reset,previewTerrain,sampleAt,objectsIn,refreshObjects(){scenery=caveMap=null;}};
 };

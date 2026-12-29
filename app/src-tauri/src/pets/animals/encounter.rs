@@ -97,7 +97,7 @@ impl Encounter {
     pub(super) fn notice(self) -> &'static str {
         match self {
             Kraken => "放置海妖本体，不造水池。可能等生物靠近后才活动，后续触手由游戏决定。",
-            Sphinx => "本体以沉睡状态登场。原版由神庙底座唤醒，单独放置可能不会进入战斗。",
+            Sphinx => "单独放置后会沉睡。通过「管理斯芬克斯」可在本局唤醒，醒来后会攻击居民。",
             Captain => "只生成船长。阵亡时可能波及其他海盗、船只和炮台，并关闭灯塔。",
             Arm | StrongArm => "单独放置触手，不绑定海妖。它可能自行缩回、消失或破坏附近方块。",
             Priest => "仅放置祭司。击杀可能影响配方掉落和关卡进度。",
@@ -405,17 +405,44 @@ impl Plan {
             _ => None,
         }
     }
+    // An altar has shared world effects. Outside that event, allow one
+    // independently identified opposite profile, never two of the same ID.
+    fn opposite_alone(&self, target: &str, rows: &[Observation]) -> bool {
+        if self.sites.altar || !self.scene.shaman || self.scene.shaman_objects.len() != 1 {
+            return false;
+        }
+        let other = match target {
+            "altar_shaman" => "altar_shaman_mods",
+            "altar_shaman_mods" => "altar_shaman",
+            _ => return false,
+        };
+        let mut matches = rows
+            .iter()
+            .filter(|a| matches!(a.species, Some("altar_shaman" | "altar_shaman_mods")));
+        let Some(old) = matches.next() else {
+            return false;
+        };
+        matches.next().is_none()
+            && old.identified()
+            && old.species == Some(other)
+            && old.object.checked_add(0x4c) == Some(self.scene.shaman_objects[0])
+    }
     pub(super) fn reason(
         &self,
+        target: &str,
         mode: Encounter,
         known: &HashSet<String>,
         live: &LiveTable,
         rows: &[Observation],
     ) -> Option<String> {
-        if let Some(why) = self.conflicts(mode) {
-            return Some(why.into());
+        let separate = mode == Shaman && self.opposite_alone(target, rows);
+        if !separate {
+            if let Some(why) = self.conflicts(mode) {
+                return Some(why.into());
+            }
         }
-        if !matches!(mode, Arm | StrongArm)
+        if !separate
+            && !matches!(mode, Arm | StrongArm)
             && rows
                 .iter()
                 .filter(|a| a.alive)
@@ -476,7 +503,12 @@ pub(in crate::pets) fn verify_site(
     let plan = Plan::new(&layers, &names, w, h, scene, sites, Some(mode))
         .ok_or("地形不完整，未提交生成")?;
     if let Some(why) = plan.conflicts(mode) {
-        return Err(why.into());
+        if mode != Shaman
+            || plan.sites.altar
+            || !plan.opposite_alone(kind.id(), &super::snapshot(p)?)
+        {
+            return Err(why.into());
+        }
     }
     if !plan.valid(mode, c.row as usize * w as usize + c.col as usize)
         || !crate::map_source_unchanged(p, base, dims)
@@ -490,6 +522,30 @@ pub(in crate::pets) fn verify_site(
 mod tests {
     use super::*;
     use crate::pets::animals::catalog::{book, entry};
+    #[test]
+    fn independent_shaman_requires_exact_other_actor_without_altar() {
+        let mut a = map(&land(W, H), Sites::default());
+        a.scene.shaman = true;
+        a.scene.shaman_objects.push(0x1004c);
+        let old = Observation {
+            object: 0x10000,
+            serial: Some(90),
+            species: Some("altar_shaman_mods"),
+            alive: true,
+            pos: Some(PetCell { col: 14, row: 10 }),
+            mob: None,
+        };
+        let rows = std::slice::from_ref(&old);
+        assert!(a.opposite_alone("altar_shaman", rows));
+        assert!(!a.opposite_alone("altar_shaman_mods", rows));
+        assert!(!a.opposite_alone("altar_shaman", &[]));
+        assert!(!a.opposite_alone("altar_shaman", &[old.clone(), old.clone()]));
+        a.sites.altar = true;
+        assert!(!a.opposite_alone("altar_shaman", rows));
+        a.sites.altar = false;
+        a.scene.shaman_objects[0] += 1;
+        assert!(!a.opposite_alone("altar_shaman", rows));
+    }
     fn land(w: usize, h: usize) -> Layers {
         Layers {
             front: vec![65535; w * h],
@@ -540,11 +596,18 @@ mod tests {
             "worker_female",
             "hero_werewolf",
             "ww_shield_beetle_tail",
-            "imp_cargo",
         ] {
             assert!(Species::picker(id).is_err());
             assert!(Encounter::of(entry(id).unwrap()).is_none());
         }
+        let carrier = Species::picker("imp_cargo").unwrap();
+        assert!(carrier.encounter().is_none());
+        assert!(matches!(
+            super::super::route(carrier.profile()),
+            Some(super::super::Route::Carrier)
+        ));
+        assert!(Species::parse("imp_cargo").is_err());
+        assert!(carrier.profile().single());
     }
     #[test]
     fn large_bodies_check_edges_interior_water_fog_and_fixed_anchors() {

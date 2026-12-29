@@ -1,9 +1,8 @@
 //! File definitions never contain runtime progress or unlock state.
 pub(crate) mod detail;
 pub(crate) mod graph;
-use super::{
-    embedded_catalogs, parse_tech_file, parse_tech_text, tech_tree_files_in, TechNodeDef,
-};
+pub(crate) mod live;
+use super::{embedded_catalogs, parse_tech_file, parse_tech_text, tech_tree_files_in, TechNodeDef};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},

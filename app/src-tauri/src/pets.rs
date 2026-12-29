@@ -526,23 +526,28 @@ fn validate_pet_address(address: u32) -> Result<u32, String> {
     Ok(address)
 }
 
-fn read_sso(process: &mut ctw_memory::LiveProcess, address: u32) -> Option<String> {
-    let raw = process.read_bytes(address, 24).ok()?;
+fn read_sso(process: &impl ctw_memory::MemorySource, address: u32) -> Option<String> {
+    let raw = process.read(address, 24).ok()?;
     if raw.len() != 24 {
         return None;
     }
     let length = u32::from_le_bytes(raw[16..20].try_into().unwrap()) as usize;
-    if length > 0x1000 {
+    // A short name can still occupy a heap buffer after reassignment.
+    // The 27594712 string layout uses capacity to select inline storage.
+    let capacity = u32::from_le_bytes(raw[20..24].try_into().unwrap()) as usize;
+    let current = process.read_build() == Some(ctw_memory::STEAM_27594712);
+    if length > 0x1000 || (current && capacity < length) {
         return None;
     }
-    let bytes = if length <= 15 {
+    let inline = if current { capacity <= 15 } else { length <= 15 };
+    let bytes = if inline {
         raw[..length].to_vec()
     } else {
         let pointer = u32::from_le_bytes(raw[..4].try_into().unwrap());
         if !valid_pointer(pointer) {
             return None;
         }
-        process.read_bytes(pointer, length).ok()?
+        process.read(pointer, length).ok()?
     };
     String::from_utf8(bytes).ok()
 }

@@ -215,7 +215,9 @@ impl<M: MemorySource> Game<'_, M> {
         if !pointer(begin)
             || !pointer(end)
             || end <= begin
+            || self.reads.resource_size == 0
             || (end - begin) % self.reads.resource_size != 0
+            || (end - begin) / self.reads.resource_size > item_offsets::MAX_SLOTS
             || index >= (end - begin) / self.reads.resource_size
         {
             return None;

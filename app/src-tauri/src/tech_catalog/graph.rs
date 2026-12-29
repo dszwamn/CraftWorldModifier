@@ -75,10 +75,12 @@ pub(crate) fn read<M: ctw_memory::MemorySource>(
     address: u32,
 ) -> Option<Links> {
     const POSITION: usize = 52;
-    let buf = game.peek_bytes(
-        address.checked_add(POSITION as u32)?,
-        crate::tech_offsets::NODE_SIZE as usize - POSITION,
-    )?;
+    let buf = game
+        .peek_bytes(
+            address.checked_add(POSITION as u32)?,
+            crate::tech_offsets::NODE_SIZE as usize - POSITION,
+        )
+        .filter(|b| b.len() == crate::tech_offsets::NODE_SIZE as usize - POSITION)?;
     let word = |offset: usize| u32_at(&buf, offset - POSITION);
     let pairs = |offset: usize| -> Option<Vec<Point>> {
         let (start, end, limit) = (word(offset)?, word(offset + 4)?, word(offset + 8)?);
@@ -87,7 +89,7 @@ pub(crate) fn read<M: ctw_memory::MemorySource>(
             return Some(Vec::new());
         }
         if span % 8 != 0
-            || span > 8 * 96 * 4
+            || span > 8 * super::live::MAX_NODES * crate::tech_offsets::GROUP_COUNT
             || end > limit
             || !ctw_game::valid_runtime_pointer(start as i32)
         {
@@ -127,7 +129,7 @@ pub(crate) fn attach(rows: &mut [Value], links: Vec<Option<Links>>) -> bool {
         let Some(id) = node["id"].as_str() else {
             return false;
         };
-        if x >= 96
+        if x >= super::live::MAX_NODES
             || y >= crate::tech_offsets::GROUP_COUNT
             || y != node["group"]
             || id.is_empty()

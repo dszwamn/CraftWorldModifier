@@ -75,8 +75,10 @@ impl<M: MemorySource> Game<'_, M> {
         }
         let mut values = Vec::with_capacity(rows.len());
         for item in rows {
-            if item.index as usize >= count
-                || first + item.index as u32 * stride != item.slot
+            if item.table.start != first
+                || item.table.count as usize != count
+                || item.table.stride != stride
+                || item.table.slot(item.index) != Some(item.slot)
                 || self.read_item_word(item.slot + it::RESOURCE_ID) != Some(item.index)
                 || self.resource_name(item.slot) != item.name_en
             {
@@ -290,7 +292,11 @@ impl<M: MemorySource> Game<'_, M> {
             return Err("没有可核对的物品槽位".into());
         }
         self.apply_quantities(&rows)?;
-        Ok((changes, rows.len(), items.len() - rows.len()))
+        Ok((
+            changes,
+            rows.len(),
+            items[0].table.count as usize - rows.len(),
+        ))
     }
 }
 

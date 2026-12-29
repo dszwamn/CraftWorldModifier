@@ -318,8 +318,9 @@ fn transform(
     }
     let flags = c.take(3)?;
     links.push(c.pos + 4);
+    let transform_kind = c.number()?;
     if (flags != [1, 1, 0] && flags != [0, 0, 0])
-        || !matches!(c.number()?, 2 | 10)
+        || !matches!(transform_kind, 2 | 10)
         || c.number()? as usize != c.pos
     {
         return Err("存档对象变换尾部不完整");
@@ -328,6 +329,23 @@ fn transform(
     match id {
         "animal_trap" if matches!(c.name(false, false)?, "open" | "closed") => {}
         "lighthouse" => lighthouse = Some(read_lighthouse(c)?),
+        // Same two-byte suffix as the original primal_greate_portal
+        // template. The inner end was verified above. Only consume this
+        // exact shape and preserve the suffix in relocated object copies.
+        "greate_portal"
+            if base == id
+                && header == [0, 0, 1, 1]
+                && tags == 0
+                && related == u32::MAX
+                && links.len() == 2
+                && flags == [1, 1, 0]
+                && transform_kind == 2
+                && centred
+                && (u, v, r - l, b - t) == (0.5, 0.5, 60., 60.)
+                && c.data.get(c.pos..) == Some(&[0, 0]) =>
+        {
+            c.take(2)?;
+        }
         "frostling_camp" if c.number()? == 0 => {}
         "animal_trap" | "frostling_camp" => return Err("对象扩展记录异常"),
         _ => {}
@@ -719,6 +737,33 @@ mod tests {
         }
         bytes.extend([0; 8]);
     }
+    #[test]
+    fn large_portal_suffix_is_bounded_and_stays_out_of_the_next_record() {
+        let fixture = |kind: &str, suffix: &[u8]| {
+            let mut bytes = vec![0; 12];
+            u(&mut bytes, 2);
+            let (link, _) = obj(&mut bytes, 1, 30., kind);
+            bytes.extend_from_slice(suffix);
+            let end = bytes.len() as u32;
+            bytes[link..link + 4].copy_from_slice(&end.to_le_bytes());
+            obj(&mut bytes, 2, 90., "portal");
+            finish(&mut bytes);
+            bytes
+        };
+        for suffix in [&[][..], &[0, 0]] {
+            let raw = fixture("greate_portal", suffix);
+            let snapshot = after_grid(&raw, 0, 4, 4).unwrap();
+            assert_eq!(snapshot.objects.len(), 2);
+            assert_eq!(snapshot.objects[0].id, "greate_portal");
+            assert_eq!(snapshot.objects[1].serial, 2);
+            assert_eq!(snapshot.objects[1].row, 1);
+        }
+        for suffix in [&[0][..], &[0, 1], &[1, 0], &[0, 0, 0]] {
+            assert!(after_grid(&fixture("greate_portal", suffix), 0, 4, 4).is_err());
+        }
+        assert!(after_grid(&fixture("portal", &[0, 0]), 0, 4, 4).is_err());
+    }
+
     #[test]
     fn retains_coincident_and_off_map_rows_without_attaching_them_to_the_border() {
         let mut bytes = vec![0; 12];

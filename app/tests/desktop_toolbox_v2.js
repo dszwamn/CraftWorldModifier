@@ -29,7 +29,7 @@
     const api=window.__TAURI__.core.invoke;
     const status=await api('connection_status',{});
     check(status.connected&&status.writable&&status.world_session&&!status.issue,'world not loaded');
-    check(q('.brand b')?.textContent==='打造世界工具箱'&&window.__CTW_LIVE_VERSION==='2.1.0','name/version');
+    check(q('.brand b')?.textContent==='打造世界工具箱'&&window.__CTW_LIVE_VERSION==='2.2.0','name/version');
     await go('creatures');
     check(!q('[data-population-plan],[data-action=edit-skills]'),'unexpected roster controls');
     const roster=await api('get_arrival_roster',{});

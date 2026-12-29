@@ -220,3 +220,42 @@ fn readonly_builds_never_write() {
         assert!(t.writes.is_empty());
     }
 }
+
+#[test]
+fn mod_hole_preserves_hidden_stock_and_physical_selection() {
+    let (mut t, _, _, mut journal) = fixture();
+    t.mem
+        .write(FIRST + it::RESOURCE_ID, &u32::MAX.to_le_bytes())
+        .unwrap();
+    let before = t.mem.snapshot();
+    let mut game = Game::new(&mut t, 0);
+    let table = resolve_resource_table(&mut game).unwrap();
+    let view = crate::hidden_catalog::snapshot(
+        &mut game,
+        Some("CraftTheWorld.exe"),
+        33,
+        table,
+        &Default::default(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(view["total"], N);
+    assert_eq!(view["skipped"], 1);
+    assert!(view["inventory_warning"].as_str().unwrap().contains("#0"));
+    assert_eq!(view["hidden_count"], 2);
+    assert_eq!(view["rows"][0]["index"], 1);
+    assert_eq!(view["rows"][1]["stock"], 2);
+    let rows = game.read_items(Some("CraftTheWorld.exe")).unwrap();
+    let src = Source::new(
+        33,
+        "a".repeat(64),
+        view["catalog_token"].as_str().unwrap().to_owned(),
+    );
+    assert!(apply(&mut game, &src, &rows, &[0], Mode::Show, &mut journal).is_err());
+    assert!(apply(&mut game, &src, &rows, &[1, 2], Mode::ShowAll, &mut journal).is_err());
+    assert!(game.mem.writes.is_empty());
+    apply(&mut game, &src, &rows, &[2], Mode::Show, &mut journal).unwrap();
+    assert_eq!(game.mem.writes, [(flag(2), 1)]);
+    apply(&mut game, &src, &rows, &[2], Mode::Restore, &mut journal).unwrap();
+    assert!(game.mem.mem.snapshot() == before);
+}

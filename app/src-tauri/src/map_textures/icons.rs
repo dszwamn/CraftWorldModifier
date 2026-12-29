@@ -7,13 +7,25 @@ pub(super) const CAPACITY: usize = 128;
 const SIDE_LIMIT: usize = 128;
 const MAX_URL_BYTES: usize = 96 << 10;
 
+// These are dictionary keys, never file names. Texture paths continue
+// through the stricter component and canonical-path checks.
+fn item_key(s: &str) -> bool {
+    valid_name(s)
+        || (!s.is_empty()
+            && s.len() <= ctw_game::item_offsets::MAX_ID_BYTES
+            && s.chars().any(char::is_alphanumeric)
+            && !s.contains("..")
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')))
+}
+
 pub(super) fn requested(names: Vec<String>) -> Vec<String> {
     // Preserve differently cased keys even when they share one decoded image.
     let mut seen = HashSet::new();
     names
         .into_iter()
         .take(BATCH)
-        .filter(|s| valid_name(s) && seen.insert(s.clone()))
+        .filter(|s| item_key(s) && seen.insert(s.clone()))
         .collect()
 }
 
@@ -40,7 +52,7 @@ pub(super) fn index_resource(
     if items.len() >= 16000 {
         return;
     }
-    let Some(id) = node.attribute("name").filter(|s| valid_name(s)) else {
+    let Some(id) = node.attribute("name").filter(|s| item_key(s)) else {
         return;
     };
     // A child <file> may be the projectile or particle effect. Only the

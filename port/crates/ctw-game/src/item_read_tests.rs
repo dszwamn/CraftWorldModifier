@@ -153,7 +153,7 @@ fn names_match_native_inline_heap_and_both_legacy_fallbacks() {
         0 => native(row, b"ww_bee", heap),
         1 => native(row, b"A12345678901234", heap),
         2 => native(row, b"A123456789012345", heap),
-        3 => native(row, b" \xffWoOd-2 \0x", heap),
+        3 => native(row, b"WoOd-2", heap),
         4 => {
             put(row, NAME, HEAP + heap.len() as u32);
             put(row, NAME + 16, 7);
@@ -192,14 +192,16 @@ fn names_match_native_inline_heap_and_both_legacy_fallbacks() {
 
 #[test]
 fn fragmented_sources_still_use_scalar_reads() {
-    let mut source = inventory(5, |_, row, heap| native(row, b"Some_Long_Name_01", heap));
+    let mut source = inventory(5, |i, row, heap| {
+        native(row, format!("Some_Long_Name_{i:02}").as_bytes(), heap)
+    });
     source.split_reads = true;
     let (items, _, _) = compare_readers(&mut source);
-    assert_eq!(items[4].name_en, "some_long_name_01");
+    assert_eq!(items[4].name_en, "some_long_name_04");
 }
 
 #[test]
-fn invalid_names_and_misaligned_ids_never_produce_partial_steam_results() {
+fn isolated_invalid_names_and_misaligned_ids_are_quarantined() {
     for bad_id in [false, true] {
         let mut source = inventory(2, |i, row, heap| {
             if i == 0 || bad_id {
@@ -209,8 +211,12 @@ fn invalid_names_and_misaligned_ids_never_produce_partial_steam_results() {
                 row[NAME..NAME + 5].copy_from_slice(b"bad\xff!");
             }
         });
-        let error = Game::new(&mut source, BASE).read_items(None).unwrap_err();
-        assert_eq!(error, "资源表校验不完整：1 / 2 条");
+        let report = Game::new(&mut source, BASE).read_inventory(None).unwrap();
+        assert_eq!((report.items.len(), report.skipped()), (1, 1));
+        assert_eq!(report.items[0].index, 0);
+        assert_eq!(report.examples, [1]);
+        assert_eq!(report.invalid_name, usize::from(!bad_id));
+        assert_eq!(report.invalid_index, usize::from(bad_id));
     }
 }
 
@@ -252,19 +258,20 @@ fn truncated_blocks_and_heap_groups_fall_back_without_reusing_previous_rows() {
 }
 
 #[test]
-fn unreadable_required_fields_fail_and_optional_shop_fields_default_to_zero() {
-    for (offset, expected) in [
-        (0x8c, "读取资源数量失败"),
-        (0x1ec, "读取资源数量校验字段失败"),
-    ] {
-        let mut source = inventory(2, |_, row, heap| native(row, b"wood", heap));
+fn unreadable_quantities_isolate_the_slot_and_optional_shop_fields_default_to_zero() {
+    for offset in [0x8c, 0x1ec] {
+        let mut source = inventory(2, |i, row, heap| {
+            native(row, format!("wood_{i}").as_bytes(), heap)
+        });
         source.hole = Some(START + STRIDE as u32 + offset);
-        assert_eq!(
-            Game::new(&mut source, BASE).read_items(None).unwrap_err(),
-            expected
-        );
+        let report = Game::new(&mut source, BASE).read_inventory(None).unwrap();
+        assert_eq!(report.unreadable_quantity, 1);
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(report.items[0].name_en, "wood_0");
     }
-    let mut source = inventory(2, |_, row, heap| native(row, b"stone", heap));
+    let mut source = inventory(2, |i, row, heap| {
+        native(row, format!("stone_{i}").as_bytes(), heap)
+    });
     source.hole = Some(START + 0x19c);
     let (items, _, _) = compare_readers(&mut source);
     assert_eq!((items[0].shop_qty, items[0].shop_price), (0, 10));
@@ -275,18 +282,20 @@ fn unreadable_required_fields_fail_and_optional_shop_fields_default_to_zero() {
 fn grouped_heap_names_preserve_slot_order_and_reject_truncated_strings() {
     let mut source = inventory(3, |i, row, heap| {
         if i == 0 {
-            heap.extend_from_slice(b"material_first_01\0material_later_02\0");
+            heap.extend_from_slice(b"material_first_01\0material_later_02\0material_third_03\0");
         }
-        put(row, NAME, HEAP + if i == 1 { 0 } else { 18 });
+        put(row, NAME, HEAP + [18, 0, 36][i]);
         put(row, NAME + 16, 17);
         put(row, NAME + 20, 31);
     });
     let (items, _, _) = compare_readers(&mut source);
     assert_eq!(items[0].name_en, "material_later_02");
     assert_eq!(items[1].name_en, "material_first_01");
-    assert_eq!(items[0].name_en, items[2].name_en);
+    assert_eq!(items[2].name_en, "material_third_03");
     source.truncate = Some((HEAP, 1));
-    assert!(Game::new(&mut source, BASE).read_items(None).is_err());
+    let scan = Game::new(&mut source, BASE).read_inventory(None).unwrap();
+    assert_eq!(scan.examples, [1]);
+    assert_eq!(scan.items, [items[0].clone(), items[2].clone()]);
 }
 
 #[test]
@@ -363,4 +372,143 @@ fn legacy_inventory_retains_its_stride_filtering_and_v2_detection() {
         .read_items(Some("Dragon"))
         .unwrap_err()
         .contains("v2"));
+}
+
+#[test]
+fn mod_2096_of_2097_keeps_physical_indices_across_a_gap() {
+    for gap in [0usize, 127, 128, 1072, 2096] {
+        let mut source = inventory(2097, |i, row, heap| {
+            if i != gap {
+                native(row, format!("item_{i}").as_bytes(), heap);
+            }
+        });
+        let (items, _, _) = compare_readers(&mut source);
+        assert_eq!(items.len(), 2096);
+        for (item, i) in items.iter().zip((0..2097).filter(|&i| i != gap)) {
+            assert_eq!(item.index, i as i32);
+            assert_eq!(item.slot, START + (i * STRIDE) as u32);
+            assert_eq!(item.name_en, format!("item_{i}"));
+            assert_eq!(item.qty, (i as i32 - 1).max(0));
+        }
+    }
+}
+
+#[test]
+fn mod_ids_are_read_in_full_in_both_modes_and_never_lossily_alias_real_items() {
+    let ids = [
+        "x",
+        "3D.Block",
+        "_alt",
+        "pack:stone-2",
+        "家具_木门",
+        "a.long.mod.id.with.dots",
+        "Mixed_Case",
+        "a",
+        "iron",
+        "界",
+    ];
+    let boundary = "m".repeat(item_offsets::MAX_ID_BYTES);
+    let too_long = "m".repeat(item_offsets::MAX_ID_BYTES + 1);
+    let invalid: [&[u8]; 7] = [
+        b" \xffWoOd-2 \0x",
+        b"iron\xff",
+        b"iron\0suffix",
+        b"../file",
+        b"__proto__",
+        too_long.as_bytes(),
+        b"<img>",
+    ];
+    let mut source = inventory(ids.len() + 1 + invalid.len(), |i, row, heap| {
+        let bytes = if i < ids.len() {
+            ids[i].as_bytes()
+        } else if i == ids.len() {
+            boundary.as_bytes()
+        } else {
+            invalid[i - ids.len() - 1]
+        };
+        native(row, bytes, heap);
+    });
+    let (items, _, _) = compare_readers(&mut source);
+    assert_eq!(items.len(), ids.len() + 1);
+    let mut game = Game::new(&mut source, BASE);
+    for (row, expected) in items.iter().zip(ids.into_iter().chain([boundary.as_str()])) {
+        assert_eq!(row.name_en, expected.to_lowercase());
+        assert_eq!(game.resource_name(row.slot), row.name_en);
+    }
+    let report = game.read_inventory(None).unwrap();
+    assert_eq!(report.invalid_name, invalid.len());
+    assert_eq!(report.examples.len(), 6);
+    assert_eq!(report.items[8].name_en, "iron");
+}
+
+#[test]
+fn case_collisions_are_all_excluded_and_rejected_slots_are_bounded() {
+    let mut source = inventory(7, |i, row, heap| {
+        native(
+            row,
+            ["wood", "WOOD", "x", "WoOd", "_ore", "X", "coal"][i].as_bytes(),
+            heap,
+        );
+    });
+    let scan = Game::new(&mut source, BASE).read_inventory(None).unwrap();
+    assert_eq!(scan.duplicate_name, 5);
+    assert_eq!(scan.examples, [0, 1, 2, 3, 5]);
+    assert_eq!(
+        scan.items.iter().map(|v| v.index).collect::<Vec<_>>(),
+        [4, 6]
+    );
+    assert_eq!(
+        super::item_by_index(&scan.items, 4).unwrap().name_en,
+        "_ore"
+    );
+    for id in [-1, 0, 1, 5, 7, i32::MAX] {
+        assert!(super::item_by_index(&scan.items, id).is_none());
+    }
+    let mut collision = inventory(3, |i, row, heap| {
+        native(row, if i == 2 { b"coal" } else { b"wood" }, heap);
+    });
+    collision.hole = Some(START + 0x8c);
+    let scan = Game::new(&mut collision, BASE)
+        .read_inventory(None)
+        .unwrap();
+    assert_eq!(scan.unreadable_quantity, 1);
+    assert_eq!(scan.duplicate_name, 1);
+    assert_eq!(scan.items[0].name_en, "coal");
+}
+
+#[test]
+fn empty_or_systemically_misaligned_steam_catalogs_still_fail() {
+    for variant in 0..3 {
+        let mut source = inventory(12, |i, row, heap| {
+            if variant == 1 {
+                native(row, b"wood", heap);
+            }
+            if variant == 2 {
+                native(row, format!("item_{i}").as_bytes(), heap);
+                if i > 2 {
+                    put(row, 0x50, i as u32 + 1);
+                }
+            }
+        });
+        assert!(Game::new(&mut source, BASE)
+            .read_items(None)
+            .unwrap_err()
+            .contains("无法可靠识别"));
+    }
+}
+
+#[test]
+fn large_mod_table_stays_batched_and_does_not_renumber_the_last_item() {
+    let n = item_offsets::MAX_SLOTS as usize;
+    let mut source = inventory(n, |i, row, heap| {
+        native(row, format!("mod_{i}").as_bytes(), heap);
+        if i == 4095 {
+            put(row, 0x50, u32::MAX);
+        }
+    });
+    let scan = Game::new(&mut source, BASE).read_inventory(None).unwrap();
+    assert_eq!(scan.skipped(), 1);
+    assert_eq!(scan.items.last().unwrap().index, n as i32 - 1);
+    assert!(source.max_read.get() <= 128 * STRIDE);
+    assert!(source.calls.get() <= 6 + n.div_ceil(128));
 }

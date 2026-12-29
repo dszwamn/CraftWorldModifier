@@ -29,6 +29,7 @@ mod map_session;
 mod map_edit;
 mod map_labels;
 mod map_textures;
+mod mod_sources;
 mod object_layout;
 mod object_review;
 mod pandora_file;
@@ -93,6 +94,7 @@ mod world_activity;
 mod world_objects;
 mod world_components;
 mod world_effects;
+mod weather_control;
 mod world_session;
 mod xml_bundle;
 mod xml_copy;
@@ -2531,7 +2533,7 @@ fn save_id_record(data: &[u8], offset: usize) -> Option<(String, usize)> {
     let valid = !value.is_empty()
         && value
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'));
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'));
     if !valid {
         return None;
     }
@@ -2604,14 +2606,11 @@ fn save_table(data: &[u8], technology: bool) -> Result<Vec<SaveRecord>, String> 
         let Some((first, _)) = save_id_record(data, start) else {
             continue;
         };
-        if !technology
+        let mod_first = !technology
             && !matches!(
                 first.as_str(),
                 "dirt" | "sand" | "stone" | "wood" | "coal" | "iron" | "water"
-            )
-        {
-            continue;
-        }
+            );
         let mut rows = Vec::new();
         let mut cursor = start;
         for _ in 0..count {
@@ -2642,6 +2641,19 @@ fn save_table(data: &[u8], technology: bool) -> Result<Vec<SaveRecord>, String> 
             });
         }
         if rows.len() != count {
+            continue;
+        }
+        // Some packages register their own resource first. In that case
+        // require multiple independent inventory anchors in the complete
+        // chain. Never recover a partial chain or guess between two tables.
+        if mod_first
+            && !["dirt", "stone", "wood", "money"].iter().all(|id| {
+                rows.iter()
+                    .filter(|r| r.id.eq_ignore_ascii_case(id))
+                    .count()
+                    == 1
+            })
+        {
             continue;
         }
         // A shorter count followed by another valid record is inconsistent.
@@ -4091,42 +4103,27 @@ fn get_skills() -> serde_json::Value {
     }
 }
 
-fn find_live_tech_node(
-    game: &ctw_game::Game<'_, ctw_memory::LiveProcess>,
+fn find_live_tech_node<M: ctw_memory::MemorySource>(
+    game: &ctw_game::Game<'_, M>,
     base: u32,
     wanted: &str,
 ) -> Option<(u32, i32)> {
-    let reciper = game.peek_i32(base.wrapping_add(game.reads.reciper))?;
-    if !(0x10000..0x7FFF_FFFF).contains(&reciper) {
-        return None;
-    }
-    let reciper = reciper as u32;
+    let reciper = game.peek_i32(base.checked_add(game.reads.reciper)?)? as u32;
+    let mut found = None;
     for group in 0..tech_offsets::GROUP_COUNT {
-        let vector = reciper
-            .wrapping_add(tech_offsets::GROUPS)
-            .wrapping_add(group.wrapping_mul(tech_offsets::GROUP_STRIDE));
-        let (Some(start), Some(end)) =
-            (game.peek_i32(vector), game.peek_i32(vector.wrapping_add(4)))
-        else {
-            continue;
-        };
-        if start <= 0 || end <= start {
-            continue;
-        }
-        let span = (end - start) as u32;
-        if span % tech_offsets::NODE_SIZE != 0 {
-            continue;
-        }
-        let count = (span / tech_offsets::NODE_SIZE).min(96);
+        let (start, count) = tech_catalog::live::lane(game, reciper, group)?;
         for index in 0..count {
-            let address = (start as u32).wrapping_add(index * tech_offsets::NODE_SIZE);
+            let address = start + index * tech_offsets::NODE_SIZE;
             if tech_node_key(game, address).eq_ignore_ascii_case(wanted) {
-                let state = game.peek_i32(address.wrapping_add(tech_offsets::NODE_STATE))?;
-                return Some((address, state));
+                if found.is_some() {
+                    return None;
+                }
+                let state = game.peek_i32(address + tech_offsets::NODE_STATE)?;
+                found = Some((address, state));
             }
         }
     }
-    None
+    found
 }
 
 fn locate_skill_object_in_process(
@@ -5115,7 +5112,7 @@ fn procurement_snapshot() -> Result<procurement::Catalog, String> {
     let (pid, base, image) = (process.pid, process.base, process.image_path());
     let session = world_session::source(&mut process);
     let mut game = ctw_game::Game::new(&mut process, base);
-    let items = game.read_items(image.as_deref())?;
+    let scan = game.read_inventory(image.as_deref())?;
     let config = read_config();
     let root = local_data::runtime_root();
     let names = item_display_names_in(root.as_deref(), &config);
@@ -5124,8 +5121,10 @@ fn procurement_snapshot() -> Result<procurement::Catalog, String> {
     if world_session::source(&mut process) != session {
         return Err("读取商品期间世界已切换".into());
     }
+    let notice = hidden_catalog::warning(&scan);
     let mut catalog =
-        procurement::Catalog::new(pid, items, &names, &categories, &resource_metadata);
+        procurement::Catalog::new(pid, scan.items, &names, &categories, &resource_metadata);
+    catalog.inventory_warning = notice;
     catalog.world_session = session;
     Ok(catalog)
 }
@@ -5226,36 +5225,7 @@ fn update_recipe_flags(
     Ok(())
 }
 
-fn tech_read_ascii(game: &ctw_game::Game<'_, ctw_memory::LiveProcess>, address: u32) -> String {
-    if address < 0x10000 || address >= 0x7FFF_FFFF {
-        return String::new();
-    }
-    let Some(raw) = game.peek_bytes(address, 80) else {
-        return String::new();
-    };
-    let end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
-    let text: String = raw[..end].iter().map(|byte| *byte as char).collect();
-    let valid = !text.is_empty()
-        && text.len() <= 80
-        && text.starts_with(|c: char| c.is_ascii_alphabetic())
-        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if valid {
-        text
-    } else {
-        String::new()
-    }
-}
-
-fn tech_node_key(game: &ctw_game::Game<'_, ctw_memory::LiveProcess>, address: u32) -> String {
-    let inline = tech_read_ascii(game, address.wrapping_add(tech_offsets::NODE_NAME));
-    if !inline.is_empty() {
-        return inline;
-    }
-    match game.peek_i32(address.wrapping_add(tech_offsets::NODE_NAME)) {
-        Some(pointer) if pointer > 0 => tech_read_ascii(game, pointer as u32),
-        _ => String::new(),
-    }
-}
+use tech_catalog::live::key as tech_node_key;
 
 /// `get_tech_tree` —— 当前地图实际加载的科技节点。
 #[tauri::command(async)]
@@ -5282,22 +5252,11 @@ fn get_tech_tree() -> serde_json::Value {
     let mut nodes: Vec<serde_json::Value> = Vec::new();
     let mut links = Vec::new();
     for group in 0..tech_offsets::GROUP_COUNT {
-        let vector = reciper
-            .wrapping_add(tech_offsets::GROUPS)
-            .wrapping_add(group * tech_offsets::GROUP_STRIDE);
-        let (Some(start), Some(end)) = (game.peek_i32(vector), game.peek_i32(vector + 4)) else {
-            continue;
+        let Some((start, count)) = tech_catalog::live::lane(&game, reciper, group) else {
+            return serde_json::json!({"ok":false,"error":"科技路线长度或位置异常，请等待地图载入后刷新"});
         };
-        if start <= 0 || end <= start {
-            continue;
-        }
-        let span = (end - start) as u32;
-        if span % tech_offsets::NODE_SIZE != 0 {
-            continue;
-        }
-        let count = (span / tech_offsets::NODE_SIZE).min(96);
         for index in 0..count {
-            let address = (start as u32).wrapping_add(index * tech_offsets::NODE_SIZE);
+            let address = start + index * tech_offsets::NODE_SIZE;
             let key = tech_node_key(&game, address);
             if key.is_empty() {
                 continue;
@@ -5881,34 +5840,7 @@ fn recipe_files() -> Vec<std::path::PathBuf> {
 }
 
 fn recipe_files_in(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut files = Vec::new();
-    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            if is_recipe_file_name(&name) {
-                out.push(path);
-            }
-        }
-    }
-    collect(&root.join("data"), &mut files);
-    if let Ok(mods) = std::fs::read_dir(root.join("mods")) {
-        for entry in mods.flatten() {
-            collect(&entry.path().join("data"), &mut files);
-        }
-    }
-    files.sort();
-    files
+    equipment_resources::numbered_files(root, "recipes")
 }
 
 #[cfg(test)]
@@ -6460,8 +6392,9 @@ fn get_recipe_editor_catalog() -> serde_json::Value {
     };
     let names = recipe_files::display_names(Some(&root));
     match recipe_files::catalog_with_names(&recipe_files_in(&root), &names) {
-        Ok((recipes, files)) => serde_json::json!({
-            "ok": true, "count": recipes.len(), "files": files, "recipes": recipes,
+        Ok(catalog) => serde_json::json!({
+            "ok": true, "count": catalog.rows.len(), "files": catalog.loaded, "recipes": catalog.rows,
+            "skipped_files": catalog.skipped,
             "game_root": root, "different_installation": local_data::different_installation(&root),
             "materials": recipe_files::materials(&root, &names),
             "tech_index": recipe_files::tech_index(&tech_tree_files_in(&root))
@@ -9394,13 +9327,8 @@ fn tech_tree_files_in(root: &std::path::Path) -> Vec<std::path::PathBuf> {
             }
         }
     };
-    push_from(root.join("data"));
-    if let Ok(mods) = std::fs::read_dir(root.join("mods")) {
-        for entry in mods.flatten() {
-            if entry.path().is_dir() {
-                push_from(entry.path().join("data"));
-            }
-        }
+    for dir in mod_sources::folders(root, "data") {
+        push_from(dir);
     }
     out.sort();
     out
@@ -9415,7 +9343,8 @@ fn parse_tech_file(path: &std::path::Path) -> Vec<TechNodeDef> {
 
 fn parse_tech_text(text: &str) -> Vec<TechNodeDef> {
     static TOKEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let token = TOKEN.get_or_init(|| regex::Regex::new(r"[A-Za-z][A-Za-z0-9_]*").unwrap());
+    let token =
+        TOKEN.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}_]+(?:[-.:][\p{L}\p{N}_]+)*").unwrap());
     let mut nodes = Vec::new();
     for (row, line) in text
         .trim_start_matches('\u{feff}')
@@ -9472,69 +9401,12 @@ fn parse_tech_text(text: &str) -> Vec<TechNodeDef> {
     nodes
 }
 
-type TechModel = std::collections::HashMap<String, TechNodeDef>;
+type TechModel = std::collections::HashMap<String, Vec<String>>;
 
 fn build_tech_model(rows: &[serde_json::Value]) -> TechModel {
-    let live_keys: std::collections::HashSet<String> = rows
-        .iter()
-        .filter_map(|node| node["id"].as_str())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    // 选和当前存档节点重合最多的文件，避免把 mod 的树当成主树。
-    let mut best: Option<(usize, Vec<TechNodeDef>)> = None;
-    for path in find_game_directory()
-        .as_deref()
-        .map(tech_tree_files_in)
-        .unwrap_or_default()
-    {
-        let parsed = parse_tech_file(&path);
-        if parsed.is_empty() {
-            continue;
-        }
-        let score = parsed
-            .iter()
-            .filter(|node| live_keys.contains(&node.id.to_lowercase()))
-            .count();
-        if best.as_ref().map(|(top, _)| score > *top).unwrap_or(true) {
-            best = Some((score, parsed));
-        }
-    }
-    if let Some(trees) = embedded_catalogs()
-        .get("tech_trees")
-        .and_then(serde_json::Value::as_object)
-    {
-        for text in trees.values().filter_map(serde_json::Value::as_str) {
-            let parsed = parse_tech_text(text);
-            if parsed.is_empty() {
-                continue;
-            }
-            let score = parsed
-                .iter()
-                .filter(|node| live_keys.contains(&node.id.to_lowercase()))
-                .count();
-            if best.as_ref().map(|(top, _)| score > *top).unwrap_or(true) {
-                best = Some((score, parsed));
-            }
-        }
-    }
-    let Some((_, parsed)) = best else {
-        return TechModel::new();
-    };
-    let mut model = TechModel::new();
-    // Only recipe membership is used by state changes. Never infer dependencies from order.
-    for node in parsed {
-        let key = node.id.to_lowercase();
-        if let Some(def) = model.get_mut(&key) {
-            for recipe in node.recipes {
-                if !def.recipes.contains(&recipe) {
-                    def.recipes.push(recipe);
-                }
-            }
-        } else {
-            model.insert(key, node);
-        }
-    }
-    model
+    let root = find_game_directory();
+    let catalog = tech_catalog::read(root.as_deref(), &Default::default());
+    tech_catalog::detail::recipe_bindings(rows, &catalog)
 }
 
 /// 关系来自本局双向核对的数据，关联配方只采用完整匹配的定义。
@@ -9977,31 +9849,18 @@ fn set_tech_state_with_model(
     let Some(reciper) = game.peek_i32(base.wrapping_add(game.reads.reciper)) else {
         return serde_json::json!({"ok": false, "error": "未找到科技树管理器，请先进入已载入的游戏地图"});
     };
-    if !(0x10000..0x7FFF_FFFF).contains(&reciper) {
+    if !ctw_game::valid_runtime_pointer(reciper) {
         return serde_json::json!({"ok": false, "error": "科技树管理器指针无效"});
     }
     let reciper = reciper as u32;
     let mut target: Option<(u32, i32)> = None;
     let mut snapshot_nodes = Vec::new();
     for group in 0..tech_offsets::GROUP_COUNT {
-        let vector = reciper
-            .wrapping_add(tech_offsets::GROUPS)
-            .wrapping_add(group.wrapping_mul(tech_offsets::GROUP_STRIDE));
-        let (Some(start), Some(end)) =
-            (game.peek_i32(vector), game.peek_i32(vector.wrapping_add(4)))
-        else {
-            continue;
+        let Some((start, count)) = tech_catalog::live::lane(&game, reciper, group) else {
+            return serde_json::json!({"ok":false,"error":"科技路线长度或位置异常，请等待地图载入后刷新"});
         };
-        if start <= 0 || end <= start {
-            continue;
-        }
-        let span = (end - start) as u32;
-        if span % tech_offsets::NODE_SIZE != 0 {
-            continue;
-        }
-        let count = (span / tech_offsets::NODE_SIZE).min(96);
         for index in 0..count {
-            let address = (start as u32).wrapping_add(index.wrapping_mul(tech_offsets::NODE_SIZE));
+            let address = start + index * tech_offsets::NODE_SIZE;
             let key = tech_node_key(&game, address);
             if key.is_empty() {
                 continue;
@@ -10024,7 +9883,10 @@ fn set_tech_state_with_model(
                 "state": current,
                 "progress": progress
             }));
-            if key.to_lowercase() == wanted && target.is_none() {
+            if key.to_lowercase() == wanted {
+                if target.is_some() {
+                    return serde_json::json!({"ok":false,"error":"本局存在同名科技节点，无法确认目标"});
+                }
                 target = Some((address, current));
             }
         }
@@ -10081,11 +9943,10 @@ fn set_tech_state_with_model(
             &local_model
         }
     };
-    let declared = model
-        .get(&wanted)
-        .map(|def| def.recipes.clone())
-        .unwrap_or_default();
-    let targets = match ctw_game::Game::new(&mut process, base).technology_recipes(&declared) {
+    let declared = model.get(&wanted);
+    let targets = match ctw_game::Game::new(&mut process, base)
+        .technology_recipes(declared.map(Vec::as_slice).unwrap_or_default())
+    {
         Ok(rows) => rows,
         Err(error) => return serde_json::json!({"ok":false,"stage":"recipes","error":error}),
     };
@@ -10105,7 +9966,7 @@ fn set_tech_state_with_model(
     }
     let check = {
         let game = ctw_game::Game::new(&mut process, base);
-        if !tech_node_key(&game, address).eq_ignore_ascii_case(&wanted) {
+        if find_live_tech_node(&game, base, &wanted) != Some((address, before)) {
             return serde_json::json!({"ok":false,"error":"当前科技节点已变化，请刷新科技树"});
         }
         game.verify_technology_recipes(&targets)
@@ -10168,7 +10029,10 @@ fn set_tech_state_with_model(
         "recipes_unlocked": unlocked_recipes,
         "recipes_disabled": disabled_recipes,
         "controller_shared": false,
-        "note": if state == 0 {
+        "message": declared.is_none().then_some("已更新节点。未找到唯一匹配的科技树，未修改关联配方。"),
+        "note": if declared.is_none() {
+            "科技树来源未确认，保留配方原状"
+        } else if state == 0 {
             "节点已锁定，关联配方已同步关闭"
         } else {
             "已核对科技节点和本局关联配方的启用状态"
@@ -10985,6 +10849,9 @@ mod embedded_catalog_tests {
         assert_eq!(nodes[1].id, "advanced_iron_works");
         assert_eq!(nodes[2].id, "basic_illuminating");
         assert_eq!(nodes[2].level, Some(3));
+        let modded = parse_tech_text("level:4|3d:tech.one,mushroom-pies,工坊:铜锤");
+        assert_eq!(modded[0].id, "3d:tech.one");
+        assert_eq!(modded[0].recipes, ["mushroom-pies", "工坊:铜锤"]);
         let trees = embedded_catalogs()["tech_trees"].as_object().unwrap();
         assert_eq!(trees.len(), 6);
         for (name, text) in trees {
@@ -12489,6 +12356,11 @@ mod history_reentry_tests {
 
     fn item(name_en: &str, slot: u32, qty: i32) -> Item {
         Item {
+            table: ctw_game::ItemTable {
+                start: slot,
+                count: 1,
+                stride: 0x298,
+            },
             index: 0,
             slot,
             name_en: name_en.to_string(),
@@ -13957,6 +13829,7 @@ fn add_gold(pid: u32, world_session: String, delta: i64) -> serde_json::Value {
 
 #[derive(Serialize)]
 struct ItemRow {
+    index: i32,
     name_en: String,
     name_cn: String,
     qty: i32,
@@ -13976,8 +13849,11 @@ struct ItemScan {
     world_session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     catalog_token: Option<String>,
-    /// 数组里一共有多少个槽
+    /// Physical slots = verified rows + skipped rows, including zero stock.
     slots: usize,
+    skipped: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inventory_warning: Option<String>,
     /// 其中数量 > 0 的（界面上「N 项有库存」用这个）
     stocked: usize,
     error: Option<String>,
@@ -14311,10 +14187,75 @@ fn categorize_item(name_en: &str, display_name: &str) -> &'static str {
     "其它"
 }
 
+// Keep the IPC conversion testable without opening a process. Sign the
+// physical ordering before display metadata sorts the visible rows.
+fn inventory_response(
+    scan: ctw_game::InventoryRead,
+    pid: u32,
+    world_session: Option<String>,
+    config: &serde_json::Value,
+    file_root: Option<&std::path::Path>,
+) -> ItemScan {
+    let inventory_warning = hidden_catalog::warning(&scan);
+    let slots = scan.table.count as usize;
+    let skipped = scan.skipped();
+    let list = scan.items;
+    let catalog_token = hidden_catalog::catalog_token(pid, &list);
+    let overrides = read_string_map(config, "category_overrides");
+    let display_names = item_display_names_in(file_root, config);
+    let resource_metadata = resource_catalog::cached(file_root);
+    let stocked = list.iter().filter(|item| item.qty > 0).count();
+    let mut ordered = list;
+    ordered.sort_by_key(|item| {
+        let key = item.name_en.to_ascii_lowercase();
+        resource_metadata
+            .get(&key)
+            .map(|meta| (meta.order, meta.sequence))
+            .unwrap_or((i64::MAX, usize::MAX))
+    });
+    let items: Vec<ItemRow> = ordered
+        .into_iter()
+        .map(|item| {
+            let key_lower = item.name_en.to_lowercase();
+            let name_cn = display_names
+                .get(&key_lower)
+                .cloned()
+                .unwrap_or_else(|| item.name_en.clone());
+            let category = resource_catalog::display_category(
+                &key_lower,
+                &name_cn,
+                &overrides,
+                &resource_metadata,
+            );
+            ItemRow {
+                index: item.index,
+                name_en: item.name_en,
+                name_cn,
+                qty: item.qty,
+                slot: format!("0x{:X}", item.slot),
+                shop_price: item.shop_price,
+                shop_qty: item.shop_qty,
+                category,
+            }
+        })
+        .collect();
+    ItemScan {
+        ok: true,
+        pid: Some(pid),
+        world_session,
+        catalog_token,
+        slots,
+        skipped,
+        inventory_warning,
+        stocked,
+        error: None,
+        items,
+    }
+}
+
 /// `scan_all_items()`（v1 路径）—— 物品与配方页的数据源。
 ///
-/// 返回游戏当前目录里的完整物品槽位。界面默认隐藏数量为零的项目，
-/// 但完整目录必须由后端返回，才能让用户主动显示并编辑零库存物品。
+/// 返回已核对的条目和实际槽位总数。零库存可编辑，无法识别的条目单独计数。
 #[tauri::command(async)]
 fn read_items() -> ItemScan {
     let mut process = match ctw_memory::LiveProcess::attach(GAME_EXE) {
@@ -14325,6 +14266,8 @@ fn read_items() -> ItemScan {
                 pid: None,
                 world_session: None,
                 catalog_token: None,
+                skipped: 0,
+                inventory_warning: None,
                 slots: 0,
                 stocked: 0,
                 error: Some(format!("附加失败: {error}")),
@@ -14336,65 +14279,31 @@ fn read_items() -> ItemScan {
     let base = process.base;
     let image = process.image_path();
     let world = world_session::source(&mut process);
+    let lock_generation = item_locks().lock().ok().map(|locks| locks.generation);
     let mut game = ctw_game::Game::new(&mut process, base);
-    match game.read_items(image.as_deref()) {
-        Ok(list) => {
+    match game.read_inventory(image.as_deref()) {
+        Ok(scan) => {
             let world_session =
                 world.filter(|token| world_session::source(&mut process).as_ref() == Some(token));
-            let slots = list.len();
-            let catalog_token = hidden_catalog::catalog_token(pid, &list);
-            let config = read_config();
-            let overrides = read_string_map(&config, "category_overrides");
-            let file_root = local_data::runtime_root();
-            let display_names = item_display_names_in(file_root.as_deref(), &config);
-            let resource_metadata = resource_catalog::cached(file_root.as_deref());
-            let stocked = list.iter().filter(|item| item.qty > 0).count();
-            let mut ordered = list;
-            ordered.sort_by_key(|item| {
-                let key = item.name_en.to_ascii_lowercase();
-                resource_metadata
-                    .get(&key)
-                    .map(|meta| (meta.order, meta.sequence))
-                    .unwrap_or((i64::MAX, usize::MAX))
-            });
-            let items: Vec<ItemRow> = ordered
-                .into_iter()
-                .map(|item| {
-                    let key_lower = item.name_en.to_lowercase();
-                    let name_cn = display_names
-                        .get(&key_lower)
-                        .cloned()
-                        .unwrap_or_else(|| item.name_en.clone());
-                    let category = resource_catalog::display_category(
-                        &key_lower, &name_cn, &overrides, &resource_metadata,
-                    );
-                    ItemRow {
-                        name_en: item.name_en,
-                        name_cn,
-                        qty: item.qty,
-                        slot: format!("0x{:X}", item.slot),
-                        shop_price: item.shop_price,
-                        shop_qty: item.shop_qty,
-                        category,
-                    }
-                })
-                .collect();
-            ItemScan {
-                ok: true,
-                pid: Some(pid),
+            let result = inventory_response(
+                scan,
+                pid,
                 world_session,
-                catalog_token,
-                slots,
-                stocked,
-                error: None,
-                items,
+                &read_config(),
+                local_data::runtime_root().as_deref(),
+            );
+            if let (Some(generation), Ok(mut locks)) = (lock_generation, item_locks().lock()) {
+                locks.observe_inventory(generation, &result);
             }
+            result
         }
         Err(reason) => ItemScan {
             ok: false,
             pid: Some(pid),
             world_session: None,
             catalog_token: None,
+            skipped: 0,
+            inventory_warning: None,
             slots: 0,
             stocked: 0,
             error: Some(reason),
@@ -14821,7 +14730,11 @@ fn resolve_resource_table<M: ctw_memory::MemorySource>(
     }
     let begin = game.peek_i32(world.wrapping_add(0x1C)).unwrap_or(0) as u32;
     let end = game.peek_i32(world.wrapping_add(0x20)).unwrap_or(0) as u32;
-    if begin == 0 || end <= begin {
+    if !ctw_game::valid_runtime_pointer(begin as i32)
+        || !ctw_game::valid_runtime_pointer(end as i32)
+        || game.reads.resource_size == 0
+        || end <= begin
+    {
         return Err("资源向量结构无效".to_string());
     }
     if (end - begin) % game.reads.resource_size != 0 {
@@ -14860,58 +14773,17 @@ fn hidden_resource_view(with_inventory: bool) -> serde_json::Value {
     };
     let config = read_config();
     let names = item_display_names_in(local_data::runtime_root().as_deref(), &config);
-    let mut rows: Vec<serde_json::Value> = Vec::new();
-    let mut mismatched = 0u32;
-    for index in 0..count {
-        let slot = begin.wrapping_add(index.wrapping_mul(game.reads.resource_size));
-        let id = game
-            .peek_i32(slot.wrapping_add(ctw_game::item_offsets::RESOURCE_ID))
-            .unwrap_or(-1);
-        if id != index as i32 {
-            mismatched += 1;
-            continue;
-        }
-        let Some(allow) = game
-            .peek_bytes(slot + game.reads.shop - 4, 1)
-            .and_then(|v| v.first().copied())
-        else {
-            return serde_json::json!({"ok":false,"error":"无法完整读取资源可见性，请刷新"});
-        };
-        let Some(shop_count) = game.peek_i32(slot.wrapping_add(game.reads.shop)) else {
-            return serde_json::json!({"ok":false,"error":"无法完整读取资源包量，请刷新"});
-        };
-        if allow != 0 || shop_count <= 0 {
-            continue;
-        }
-        let name_en = game.resource_name(slot);
-        let key = name_en.to_lowercase();
-        let name_cn = names.get(&key).cloned().unwrap_or_else(|| name_en.clone());
-        rows.push(serde_json::json!({
-            "index": index,
-            "id": name_en,
-            "name": name_cn,
-            "shop_count": shop_count,
-        }));
-    }
-    if mismatched > 0 {
-        return serde_json::json!({
-            "ok": false,
-            "error": format!("资源表里有 {mismatched} 项 ID 与下标不符，定位可能失效"),
-            "mismatched": mismatched,
-        });
-    }
-    let mut view = serde_json::json!({
-        "ok": true,
-        "total": count,
-        "hidden_count": rows.len(),
-        "pid": pid,
-        "rows": rows,
-        "note": "显示本局标记为隐藏且有每包数量的资源。标价不能证明商店当前有货。",
-    });
-    if with_inventory {
-        let items = game.read_items(image.as_deref());
-        hidden_catalog::enrich(&mut view, items, begin, game.reads.resource_size);
-    }
+    let mut view = match hidden_catalog::snapshot(
+        &mut game,
+        image.as_deref(),
+        pid,
+        (begin, end, count),
+        &names,
+        with_inventory,
+    ) {
+        Ok(data) => data,
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+    };
     if resolve_resource_table(&mut game) != Ok((begin, end, count)) {
         return serde_json::json!({"ok":false,"error":"读取期间本局资源目录发生变化，请刷新"});
     }
@@ -15035,6 +14907,9 @@ fn set_creature_health_batch(
         return serde_json::json!({"ok": false, "error": error});
     }
 
+    let Ok(_forge) = pets::animals::forge::EDIT.try_lock() else {
+        return serde_json::json!({"ok":false,"error":"正在核对生物改造，请稍后重试。","rolled_back":true});
+    };
     let _frame = match process.suspend() {
         Ok(frame) => frame,
         Err(error) => {
@@ -15084,17 +14959,25 @@ fn commit_creature_batch<M: ctw_memory::MemorySource>(
             let hp_addr = member.hp_addr;
             if !matches!(selected.category.as_str(), "monster" | "other")
                 || !health_addresses.insert(hp_addr)
-                || !game.read_secure_float(hp_addr, 0., 10_000., 0.05).is_some_and(|v| v > 0.)
+                || match member.scene_hp {
+                    Some(hp) => selected.vtable != "scene"
+                        || !matches!(selected.id.as_str(),"big_plant"|"scorpio_sphinx")
+                        || !hp.is_finite() || hp<=0.
+                        || game.peek_bytes(hp_addr,4).as_deref()!=Some(hp.to_le_bytes().as_slice()),
+                    None => selected.vtable != "registry"
+                        || !game.read_secure_float(hp_addr, 0., 10_000., 0.05).is_some_and(|v| v > 0.)
+                }
             {
                 return serde_json::json!({"ok":false,"error":"目标重复或生命值已变化，请刷新列表","rolled_back":true});
             }
-            let Some(before_bytes) = game.peek_bytes(hp_addr, 8) else {
+            let secure=member.scene_hp.is_none();
+            let Some(before_bytes) = game.peek_bytes(hp_addr, if secure {8}else{4}) else {
                 return serde_json::json!({"ok":false,"error":"无法保存生命快照，未执行","rolled_back":true});
             };
             targets.push(PreparedCreatureTarget {
                 entry: selected.entry.clone(),
                 hp_addr,
-                secure: true,
+                secure,
                 before_bytes,
             });
             continue;
@@ -15820,11 +15703,11 @@ mod technology_node_transaction_tests {
                 }
                 continue;
             };
-            if definition.recipes.is_empty() {
+            if definition.is_empty() {
                 continue;
             }
             count += 1;
-            match g.technology_recipes(&definition.recipes) {
+            match g.technology_recipes(definition) {
                 Ok(targets) => {
                     g.verify_technology_recipes(&targets).unwrap();
                     let mut fixture = MockMemory::new();
@@ -16093,6 +15976,9 @@ fn desktop_builder() -> tauri::Builder<tauri::Wry> {
         live_quests::comparison::compare_live_save_quests,
         world_activity::fields::get_live_world_fields,
         get_environment_state,
+        weather_control::read_weather_control,
+        weather_control::start_weather_control,
+        weather_control::stop_weather_control,
         set_tech_node_state,
         unlock_all_technology,
         get_monster_portal_event_state,
@@ -16124,6 +16010,16 @@ fn desktop_builder() -> tauri::Builder<tauri::Wry> {
         pets::spawn_direct_pet,
         pets::spawn_direct_pets,
         pets::animals::get_ground_animal_map,
+        pets::animals::hauling::read_imp_hauling,
+        pets::animals::forge::read_creature_forge,
+        pets::animals::forge::preview_creature_forge,
+        pets::animals::forge::start_creature_forge,
+        pets::animals::forge::creature_forge_status,
+        pets::animals::forge::stop_creature_forge,
+        pets::animals::sphinx::read_sphinx,
+        pets::animals::sphinx::actions::preview_sphinx_action,
+        pets::animals::sphinx::actions::apply_sphinx_action,
+        pets::animals::sphinx::preview_sphinx_support,
         pets::animals::preview_ground_animal,
         pets::animals::spawn_ground_animal,
         pets::set_pet_replenish,
@@ -16378,6 +16274,9 @@ fn desktop_builder() -> tauri::Builder<tauri::Wry> {
         dwarf_training::preview_equipment_loadout,
         dwarf_training::apply_equipment_loadout,
         get_dwarf_backpack,
+        resident_edits::warehouse::preview_bag_warehouse,
+        resident_edits::warehouse::apply_bag_warehouse,
+        resident_edits::warehouse::undo_bag_warehouse,
         set_dwarf_backpack_capacity,
         set_all_dwarf_backpack_capacity,
         get_mana_control_state,
@@ -16499,6 +16398,8 @@ fn main() {
     instance.listen(app.handle().clone());
     app.run(|_, event| {
         if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+            pets::animals::forge::on_exit();
+            weather_control::on_exit();
             world_effects::visibility::on_exit();
             enhancements::dispose_ctw_enhancement_controllers();
             portal_duration::dispose_portal_duration_controller();

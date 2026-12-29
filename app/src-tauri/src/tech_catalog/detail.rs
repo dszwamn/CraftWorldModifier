@@ -53,6 +53,33 @@ fn matching<'a>(world: &Rows<'_>, catalog: &'a Value) -> Vec<&'a Value> {
         .collect()
 }
 
+/// The same file order, lane identity and ambiguity rule apply when a
+/// technology edit chooses its associated recipes. A partial overlap can
+/// never authorize toggling another mod's recipes.
+pub(crate) fn recipe_bindings(rows: &[Value], catalog: &Value) -> crate::TechModel {
+    let Some(layout) = index(rows, "group", "index") else {
+        return Default::default();
+    };
+    let matches = matching(&layout, catalog);
+    let [tree] = matches.as_slice() else {
+        return Default::default();
+    };
+    tree["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            let id = node["id"].as_str()?.to_lowercase();
+            let recipes = node["recipes"]
+                .as_array()?
+                .iter()
+                .map(|r| r["id"].as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?;
+            Some((id, recipes))
+        })
+        .collect()
+}
+
 /// Reuse the live view's exact layout check for a saved tree. An ambiguous
 /// layout can be displayed but must never lend recipes to a proposed edit.
 pub(crate) fn saved_links(rows: &[Value], catalog: &Value) -> Value {
@@ -188,6 +215,19 @@ mod tests {
             json!({"ok":true,"count":4,"nodes":rows}),
             json!({"trees":[wrong,good]}),
         )
+    }
+
+    #[test]
+    fn editing_and_display_share_the_same_mod_recipe_binding() {
+        let (world, mut catalog) = sample();
+        let rows = world["nodes"].as_array().unwrap();
+        assert_eq!(recipe_bindings(rows, &catalog)["a"], ["torch"]);
+        let mut duplicate = catalog["trees"][1].clone();
+        duplicate["nodes"][0]["recipes"][0]["id"] = json!("other");
+        catalog["trees"].as_array_mut().unwrap().push(duplicate);
+        assert!(recipe_bindings(rows, &catalog).is_empty());
+        catalog["trees"].as_array_mut().unwrap().truncate(1);
+        assert!(recipe_bindings(rows, &catalog).is_empty());
     }
 
     #[test]

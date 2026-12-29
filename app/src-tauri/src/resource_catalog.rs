@@ -44,11 +44,7 @@ fn category(application: &str, class: &str) -> String {
     }
 }
 
-pub(crate) fn load(root: Option<&Path>) -> HashMap<String, ResourceMeta> {
-    let Some(root) = root else {
-        return HashMap::new();
-    };
-    let paths = crate::equipment_resources::numbered_files(root, "craft_resources");
+fn load(paths: &[PathBuf]) -> HashMap<String, ResourceMeta> {
     let mut result = HashMap::new();
     let mut sequence = 0usize;
     for path in paths {
@@ -92,24 +88,37 @@ pub(crate) fn load(root: Option<&Path>) -> HashMap<String, ResourceMeta> {
     result
 }
 
-/// The resource files are stable for the lifetime of a running tool. Keep one
-/// parsed copy so inventory refreshes do not repeatedly parse the game's XML
-/// directory on the game thread.
+// Mods can be installed, disabled or edited while the desktop stays open.
+// Include the file list, size and modification time in both display caches.
+// Transactions always re-read their own source and verify the exact revision.
+type Stamp = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+fn stamp<'a>(files: impl Iterator<Item = &'a PathBuf>) -> Stamp {
+    files
+        .map(|path| {
+            let meta = std::fs::metadata(path).ok();
+            (
+                path.clone(),
+                meta.as_ref().map_or(0, |m| m.len()),
+                meta.and_then(|m| m.modified().ok()),
+            )
+        })
+        .collect()
+}
 pub(crate) fn cached(root: Option<&Path>) -> HashMap<String, ResourceMeta> {
-    static CACHE: OnceLock<Mutex<Option<(PathBuf, HashMap<String, ResourceMeta>)>>> =
-        OnceLock::new();
+    static CACHE: OnceLock<Mutex<Option<(Stamp, HashMap<String, ResourceMeta>)>>> = OnceLock::new();
     let Some(root) = root else {
         return HashMap::new();
     };
-    let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let files = crate::equipment_resources::resource_files(root);
+    let key = stamp(files.iter());
     let cache = CACHE.get_or_init(|| Mutex::new(None));
-    let mut guard = cache.lock().expect("resource catalog cache poisoned");
-    if let Some((cached_root, catalog)) = guard.as_ref() {
-        if cached_root == &key {
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((previous, catalog)) = guard.as_ref() {
+        if previous == &key {
             return catalog.clone();
         }
     }
-    let catalog = load(Some(root));
+    let catalog = load(&files);
     *guard = Some((key, catalog.clone()));
     catalog
 }
@@ -156,25 +165,17 @@ fn collect_csv_dir(
 
 fn localized_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    collect_csv_dir(&root.join("lang"), "craft_resources", None, &mut files);
-    let mut dirs = vec![root.join("mods")];
-    while let Some(dir) = dirs.pop() {
-        let is_lang = dir
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("lang"));
-        if is_lang {
-            let key = dir.to_string_lossy().to_ascii_lowercase();
-            collect_csv_dir(&dir, "craft_resources", Some(&key), &mut files);
-        }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            dirs.extend(entries.flatten().filter_map(|entry| {
-                entry
-                    .file_type()
-                    .ok()
-                    .filter(|kind| kind.is_dir())
-                    .map(|_| entry.path())
-            }));
-        }
+    for (i, dir) in crate::mod_sources::folders(root, "lang")
+        .into_iter()
+        .enumerate()
+    {
+        let key = dir.to_string_lossy().to_lowercase();
+        collect_csv_dir(
+            &dir,
+            "craft_resources",
+            (i != 0).then_some(key.as_str()),
+            &mut files,
+        );
     }
     files.sort();
     files.into_iter().map(|entry| entry.4.clone()).collect()
@@ -207,9 +208,9 @@ pub(super) fn has_chinese(text: &str) -> bool {
         .any(|ch| matches!(ch, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}'))
 }
 
-fn load_localized_rows(root: &Path) -> HashMap<String, String> {
+fn load_localized_rows(files: &[PathBuf]) -> HashMap<String, String> {
     let mut rows = HashMap::new();
-    for path in localized_files(root) {
+    for path in files {
         let Ok(bytes) = std::fs::read(path) else {
             continue;
         };
@@ -270,23 +271,25 @@ fn aliases(value: &str) -> [String; 4] {
 /// The runtime name can come from either the resource `name` or its `build`
 /// field, so both forms and their conservative aliases are indexed.
 pub(crate) fn localized_names(root: Option<&Path>) -> HashMap<String, String> {
-    static CACHE: OnceLock<Mutex<Option<(PathBuf, HashMap<String, String>)>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<Option<(Stamp, HashMap<String, String>)>>> = OnceLock::new();
     let Some(root) = root else {
         return HashMap::new();
     };
-    let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let resources = crate::equipment_resources::resource_files(root);
+    let labels = localized_files(root);
+    let key = stamp(resources.iter().chain(&labels));
     let cache = CACHE.get_or_init(|| Mutex::new(None));
-    let mut guard = cache.lock().expect("localized catalog cache poisoned");
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((cached_root, names)) = guard.as_ref() {
         if cached_root == &key {
             return names.clone();
         }
     }
-    let rows = load_localized_rows(root);
+    let rows = load_localized_rows(&labels);
     let mut names = HashMap::new();
     let mut alternate = HashMap::<String, Option<String>>::new();
     let mut defined = std::collections::HashSet::new();
-    for path in crate::equipment_resources::numbered_files(root, "craft_resources") {
+    for path in resources {
         let Ok(bytes) = std::fs::read(path) else {
             continue;
         };

@@ -172,6 +172,11 @@ mod tests {
     #[test]
     fn stock_requires_a_unique_pair_of_name_and_index() {
         let row = Item {
+            table: ctw_game::ItemTable {
+                start: 0,
+                count: 4,
+                stride: 0x298,
+            },
             index: 3,
             name_en: "Ring".into(),
             slot: 0,

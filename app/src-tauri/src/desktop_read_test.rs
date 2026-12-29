@@ -3600,8 +3600,8 @@ fn desktop_player_views() {
     let data = run_desktop(&profile, include_str!("../../tests/desktop_player_views.js"));
     let config = super::read_config();
     assert_eq!(config["categories"], serde_json::json!(["临时分类甲"]));
-    assert_eq!(config["category_overrides"],serde_json::json!({}));
-    assert_eq!(data["version"], "2.1.0");
+    assert_eq!(config["category_overrides"], serde_json::json!({}));
+    assert_eq!(data["version"], "2.2.0");
 }
 
 #[test]

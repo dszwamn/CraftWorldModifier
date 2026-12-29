@@ -11,6 +11,19 @@ impl ItemLocks {
             self.stop();
         }
     }
+    // An unrelated mod row can disappear without moving the locked slot.
+    // Retire the stale lock set when a fresh scan detects a new catalog.
+    // A late read must never cancel locks that started after it was requested.
+    pub(crate) fn observe_inventory(&mut self, generation: u64, scan: &crate::ItemScan) {
+        if self.generation != generation || self.targets.is_empty() {
+            return;
+        }
+        if let (Some(pid), Some(world), Some(catalog)) =
+            (scan.pid, &scan.world_session, &scan.catalog_token)
+        {
+            self.observe(&Source::new(pid, world.clone(), catalog.clone()));
+        }
+    }
     pub(super) fn start(&mut self, source: &Source, targets: &[(String, i32)]) -> u64 {
         self.observe(source);
         self.source = Some(source.clone());

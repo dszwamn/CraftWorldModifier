@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 static EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(serde::Deserialize)]
+pub(crate) mod warehouse;
+
+#[derive(serde::Deserialize,Clone,Debug,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Owner {
     pid: u32,

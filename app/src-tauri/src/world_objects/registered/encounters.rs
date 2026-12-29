@@ -67,6 +67,7 @@ pub(crate) struct Scene {
     pub lighthouse: bool,
     pub base: bool,
     pub shaman: bool,
+    pub shaman_objects: Vec<u32>,
     pub hive: bool,
     pub giant: bool,
 }
@@ -78,6 +79,8 @@ pub(crate) struct Actor {
     pub row: i32,
     pub hp: f32,
 }
+
+pub(crate) const ACTOR_HP: usize = 0xe4;
 
 fn read_actor(
     p: &impl MemorySource,
@@ -125,7 +128,7 @@ fn read_actor(
     {
         return None;
     }
-    let hp = f32::from_bits(word(&bytes, 0xe4));
+    let hp = f32::from_bits(word(&bytes, ACTOR_HP));
     let max = f32::from_bits(word(&bytes, 0xe8));
     if !(0.01..=1.0e7).contains(&max) || !hp.is_finite() || hp <= 0. || hp > max + 0.05 {
         return None;
@@ -180,7 +183,10 @@ pub(crate) fn read(
             match class {
                 0xc767cc => result.lighthouse = true,
                 0xc7c208 => result.base = true,
-                0xc46d54 => result.shaman = true,
+                0xc46d54 => {
+                    result.shaman = true;
+                    result.shaman_objects.push(addr);
+                }
                 0xc4b688 => result.hive = true,
                 WORM_CLASS => result.giant = true,
                 _ => result.pirates = true,

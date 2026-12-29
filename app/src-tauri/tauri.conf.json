@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "打造世界工具箱",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "identifier": "com.craftworld.modifier",
   "build": {
     "frontendDist": "../dist"

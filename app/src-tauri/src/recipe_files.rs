@@ -18,20 +18,20 @@ type Result<T> = std::result::Result<T, String>;
 static SYNC: Mutex<()> = Mutex::new(());
 
 fn source(path: &Path) -> String {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let parent = path.ancestors().nth(2).unwrap_or(path);
-    if parent
-        .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|v| v.eq_ignore_ascii_case("mods"))
-    {
-        format!(
-            "mods/{}/data/{name}",
-            parent.file_name().unwrap_or_default().to_string_lossy()
-        )
-    } else {
-        format!("data/{name}")
+    // Preserve nested package names so two workshop folders cannot share
+    // a label or fall back to the base game's data/recipes.xml.
+    if let Some(mods) = path.ancestors().find(|dir| {
+        dir.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("mods"))
+    }) {
+        if let Ok(rel) = path.strip_prefix(mods) {
+            return format!("mods/{}", rel.to_string_lossy().replace('\\', "/"));
+        }
     }
+    format!(
+        "data/{}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    )
 }
 
 fn file_key(path: &Path) -> String {
@@ -83,7 +83,8 @@ fn label<'a>(id: &'a str, names: &'a Labels) -> &'a str {
 
 fn parse_file(path: &Path, names: &Labels) -> Result<Vec<Value>> {
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let doc = roxmltree::Document::parse(text(&bytes)?).map_err(|e| e.to_string())?;
+    let (_, view) = crate::xml_copy::view(&bytes)?;
+    let doc = roxmltree::Document::parse(&view).map_err(|e| e.to_string())?;
     let hash = digest(&bytes);
     let prefix = file_key(path);
     let file = source(path);
@@ -167,15 +168,30 @@ pub(super) fn catalog(files: &[PathBuf]) -> Result<(Vec<Value>, usize)> {
         files,
         &display_names(super::local_data::file_root().as_deref()),
     )
+    .map(|catalog| (catalog.rows, catalog.loaded))
 }
 
-pub(super) fn catalog_with_names(files: &[PathBuf], names: &Labels) -> Result<(Vec<Value>, usize)> {
+pub(super) struct FileCatalog {
+    pub rows: Vec<Value>,
+    pub loaded: usize,
+    pub skipped: Vec<String>,
+}
+
+pub(super) fn catalog_with_names(files: &[PathBuf], names: &Labels) -> Result<FileCatalog> {
     if files.is_empty() {
         return Err("没有找到本地配方 XML，请在设置中检查游戏目录".into());
     }
     let mut rows = vec![];
+    let mut skipped = Vec::new();
     for path in files {
-        rows.extend(parse_file(path, names).map_err(|e| format!("{}：{e}", source(path)))?);
+        match parse_file(path, names) {
+            Ok(parsed) => rows.extend(parsed),
+            Err(error) => skipped.push(format!("{} · {error}", source(path))),
+        }
+    }
+    let loaded = files.len() - skipped.len();
+    if loaded == 0 || (rows.is_empty() && !skipped.is_empty()) {
+        return Err(format!("没有可读取的配方，{}", skipped[0]));
     }
     let mut counts = HashMap::<String, usize>::new();
     for row in &rows {
@@ -187,7 +203,11 @@ pub(super) fn catalog_with_names(files: &[PathBuf], names: &Labels) -> Result<(V
         row["duplicates"] = json!(counts[&row["id"].as_str().unwrap().to_lowercase()]);
     }
     rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    Ok((rows, files.len()))
+    Ok(FileCatalog {
+        rows,
+        loaded,
+        skipped,
+    })
 }
 
 /// A recipe may both consume and produce the same item. Keep both links
@@ -363,9 +383,8 @@ pub(super) fn editor_detail(files: &[PathBuf], id: &str, key: Option<&str>) -> R
 fn valid_id(s: &str) -> bool {
     // Only the final hyphen separates a material from its grid position.
     s.len() <= 512
-        && s.split('-').all(|part| {
-            !part.is_empty() && part.bytes().all(|v| v.is_ascii_alphanumeric() || v == b'_')
-        })
+        && s.split(['-', ':', '.'])
+            .all(|part| !part.is_empty() && part.chars().all(|v| v.is_alphanumeric() || v == '_'))
 }
 
 fn normalize_grid(grid: &[String]) -> Result<Vec<String>> {
@@ -451,7 +470,8 @@ fn rewrite_recipe(
     grid: &[String],
     count: Option<u32>,
 ) -> Result<(String, String, String, i32, i32)> {
-    let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+    let (_, view) = crate::xml_copy::view(xml.as_bytes())?;
+    let doc = roxmltree::Document::parse(&view).map_err(|e| e.to_string())?;
     let n = nodes(&doc).nth(index).ok_or("配方序号已变化")?;
     if !n
         .attribute("name")
@@ -483,7 +503,8 @@ fn rewrite_recipe(
         updated.replace_range(range, &value);
     }
     {
-        let after = roxmltree::Document::parse(&updated).map_err(|e| e.to_string())?;
+        let (_, checked) = crate::xml_copy::view(updated.as_bytes())?;
+        let after = roxmltree::Document::parse(&checked).map_err(|e| e.to_string())?;
         let row = nodes(&after).nth(index).ok_or("未找到修改后的配方")?;
         if row.attribute("name") != n.attribute("name")
             || parse_produce(row.attribute("produce").unwrap_or("")) != (product, target)
@@ -650,7 +671,7 @@ mod tests {
         assert!(!valid_id(&"a".repeat(513)));
         for bad in [
             "", "-", "x-", "-x", "x--y", "../x", "x/y", "x\\y", "x y", "x,y", "x=1", "x\n", "<x>",
-            "x:y", "x+1", "x–y",
+            "x::y", "x..y", "x+1", "x–y",
         ] {
             assert!(!valid_id(bad), "{bad:?}");
         }
@@ -1068,4 +1089,49 @@ mod tests {
             assert_eq!(fs::read(path).unwrap(), original);
         }
     }
+}
+
+#[test]
+fn one_bad_mod_does_not_hide_other_recipes_or_become_an_edit_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().join("data");
+    let pack = temp.path().join("mods/pack/nested/data");
+    fs::create_dir_all(&base).unwrap();
+    fs::create_dir_all(&pack).unwrap();
+    let original = "<root><recipe name='ladder' ingredients='wood-1' produce='ladder'/></root>";
+    fs::write(base.join("recipes.xml"), original).unwrap();
+    let raw = "<root><!------ 分区 ------><recipe name='ladder' ingredients='包:木头.1-3' produce='ladder=2'/></root>";
+    let good = pack.join("recipes_1.xml");
+    let bad = pack.join("recipes_2.xml");
+    fs::write(&good, raw).unwrap();
+    fs::write(&bad, "<root><recipe").unwrap();
+    let files = crate::recipe_files_in(temp.path());
+    let catalog = catalog_with_names(&files, &Default::default()).unwrap();
+    assert_eq!(
+        (catalog.loaded, catalog.rows.len(), catalog.skipped.len()),
+        (2, 2, 1)
+    );
+    assert!(catalog.skipped[0].contains("mods/pack/nested/data/recipes_2.xml"));
+    let row = catalog
+        .rows
+        .iter()
+        .find(|r| r["output_count"] == 2)
+        .unwrap();
+    assert_eq!(row["file"], "mods/pack/nested/data/recipes_1.xml");
+    assert_eq!(row["editable"], true);
+    assert_eq!(row["duplicates"], 2);
+    assert!(resolve(&catalog.rows, "ladder").is_err());
+    let broken_path = files.iter().find(|p| p.ends_with("recipes_2.xml")).unwrap();
+    let broken_key = format!("{}:0", file_key(broken_path));
+    assert!(locate(&files, &broken_key).is_ok());
+    assert!(parse_file(broken_path, &Default::default()).is_err());
+    assert!(catalog_with_names(&[bad], &Default::default()).is_err());
+    let mut grid = vec![String::new(); 9];
+    grid[7] = "包:木头.1".into();
+    let (updated, ..) = rewrite_recipe(raw, 0, "ladder", &grid, Some(3)).unwrap();
+    assert_eq!(
+        updated,
+        raw.replace("1-3", "1-8").replace("ladder=2", "ladder=3")
+    );
+    assert_eq!(fs::read_to_string(good).unwrap(), raw);
 }

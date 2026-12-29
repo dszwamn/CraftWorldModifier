@@ -104,8 +104,15 @@ fn catalog(root: &Path) -> Result<Value> {
     let mut rows = vec![];
     let mut counts = BTreeMap::new();
     let names = crate::item_display_names_in(Some(root), &crate::read_config());
+    let mut skipped = Vec::new();
     for (file, relative) in &paths {
-        let source = Source::load(root, relative.clone(), &mut remaining)?;
+        let source = match Source::load(root, relative.clone(), &mut remaining) {
+            Ok(source) => source,
+            Err(_) => {
+                skipped.push(file.clone());
+                continue;
+            }
+        };
         for (index, r) in source.entries.iter().enumerate() {
             let key = r.id.to_ascii_lowercase();
             let title = names
@@ -118,8 +125,12 @@ fn catalog(root: &Path) -> Result<Value> {
             );
         }
     }
+    if rows.is_empty() && !skipped.is_empty() {
+        return Err(format!("未读到可核对的商品，请检查 {}", skipped[0]));
+    }
     Ok(
-        json!({"ok":true,"read_only":true,"files":paths.len(),"rows":rows,"total":rows.len(),
+        json!({"ok":true,"read_only":true,"files":paths.len()-skipped.len(),
+        "skipped_files":skipped,"rows":rows,"total":rows.len(),
         "unique":counts.len(),"duplicates":counts.values().filter(|&&n|n>1).count()}),
     )
 }

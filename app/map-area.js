@@ -1,4 +1,4 @@
-// Rectangular map edits. Preview and confirmation use exactly the same plan.
+// Rectangle and multi-region map edits. Preview and confirmation use exactly the same plan.
 // Only the explicit confirm buttons below can make a request.
 // Registered before live-data's capture handlers consume toolbar clicks.
 window.addEventListener('click',e=>{
@@ -15,9 +15,8 @@ window.CTWMapArea=function({read,enabled,ready,blocks,editor,icon,invoke,session
   const field=(name,k,root=pane())=>root?.querySelector('[data-mr-'+name+'="'+k+'"]');
   const targetOK=(k,id)=>k==='front'?blocks.entry(id)?.placeable:blocks.entry(id)?.innerPlaceable;
   const layerKey=k=>k==='inner'?'w2':k;
-  const areaKey=a=>a?[a.left,a.top,a.right,a.bottom].join(','):'';
-  const size=a=>a?(a.right-a.left+1)*(a.bottom-a.top+1):0;
-  const where=a=>'('+a.left+', '+a.top+') → ('+a.right+', '+a.bottom+')';
+  const {key:areaKey,size,each,valid:inBounds}=window.CTWMapSelection;
+  const where=a=>a.runs?'多选 · 只处理高亮格子':'('+a.left+', '+a.top+') → ('+a.right+', '+a.bottom+')';
   const whole=d=>d&&({left:0,top:0,right:d.width-1,bottom:d.height-1});
   const worldKey=d=>d&&JSON.stringify([d.pid,d.signature,d.world_session,d.width,d.height]);
   const undoKey=u=>u&&[u.id,areaKey(u.bounds),u.changes].join('/');
@@ -164,15 +163,6 @@ window.CTWMapArea=function({read,enabled,ready,blocks,editor,icon,invoke,session
       recalc();
     };
   }
-  function each(d,a,action){
-    let i=0;
-    for(let y=a.top;y<=a.bottom;y++)for(let x=a.left;x<=a.right;x++)
-      action(y*d.width+x,i++);
-  }
-  function inBounds(d,a){
-    return d&&a&&['left','top','right','bottom'].every(k=>Number.isInteger(a[k]))&&
-      a.left>=0&&a.top>=0&&a.right<d.width&&a.bottom<d.height&&a.right>=a.left&&a.bottom>=a.top;
-  }
   function validUndo(d,u){
     return Number.isSafeInteger(u?.id)&&u.id>0&&inBounds(d,u.bounds)&&
       Number.isSafeInteger(u.changes)&&u.changes>0&&u.changes<=size(u.bounds);
@@ -198,7 +188,7 @@ window.CTWMapArea=function({read,enabled,ready,blocks,editor,icon,invoke,session
   }
   function build(d,a){
     if(!inBounds(d,a))return {reason:'使用「框选」在地图上拖出范围。'};
-    const p={bounds:{left:a.left,top:a.top,right:a.right,bottom:a.bottom},mode,expected:{},changes:0};
+    const p={bounds:structuredClone(a),mode,expected:{},changes:0};
     const counts={front:0,inner:0,water:0,explored:0};
     if(mode==='environment'){
       const value=at('water');
@@ -434,7 +424,7 @@ window.CTWMapArea=function({read,enabled,ready,blocks,editor,icon,invoke,session
         if(!result?.ok)throw Error(result?.error||'范围操作未确认');
         if(!sameWorld(d,result)||result.verified!==true||result.changed!==count||
           result.cells!==size(scope)||result.batches!==Math.ceil(count/128)||
-          (result.bounds&&areaKey(result.bounds)!==areaKey(scope))||
+          ((scope.runs||result.bounds)&&areaKey(result.bounds)!==areaKey(scope))||
           (counts&&result.layers&&Object.keys(counts).some(k=>result.layers[k]!==counts[k])))
           throw Error('范围回执与预览不符，请刷新核对');
       }catch(e){failure=String(e?.message||e);}

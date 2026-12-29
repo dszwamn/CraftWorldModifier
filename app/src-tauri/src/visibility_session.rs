@@ -112,7 +112,11 @@ fn apply<M: MemorySource>(
     let table = resolve_resource_table(game)?;
     let (begin, _, count) = table;
     let selected: BTreeSet<_> = requested.iter().copied().collect();
-    if count as usize != items.len()
+    if !items.first().is_some_and(|item| {
+        item.table.start == begin
+            && item.table.count == count
+            && item.table.stride == game.reads.resource_size
+    }) || (mode == Mode::ShowAll && count as usize != items.len())
         || requested.is_empty()
         || selected.len() != requested.len()
         || selected.last().is_some_and(|i| *i >= count)

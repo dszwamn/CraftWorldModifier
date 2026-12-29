@@ -10,10 +10,10 @@ STAMP = 1798111123456
 SOURCE = dict(ok=True, key="a"*64, tag="b"*64, slot="slot6", file="game1.sav",
               source="recent_save", written=STAMP, unchanged=False)
 ROWS = [[101, OWL], [102, FROG]]
-UPD = dict(ok=True, current_version="2.1.0", channel="rust", target="windows-x86_64",
+UPD = dict(ok=True, current_version="2.2.0", channel="rust", target="windows-x86_64",
            trust=dict(configured=True))
-STAGE = dict(version="2.2.0", bytes=123, sha256="d"*64, channel="rust", target="windows-x86_64")
-CHECK = dict(UPD, latest_version="2.2.0", reference_release=dict(tag="v2.2.0"),
+STAGE = dict(version="2.3.0", bytes=123, sha256="d"*64, channel="rust", target="windows-x86_64")
+CHECK = dict(UPD, latest_version="2.3.0", reference_release=dict(tag="v2.3.0"),
              package_ready=True, available=True)
 READY = dict(UPD, staged=dict(STAGE, verified=True), package_ready=True)
 STAGED = dict(STAGE, ok=True, staged=True, package_ready=True)
@@ -197,12 +197,12 @@ class Panels(unittest.TestCase):
         self.js("r=>__F.get_update_info=r", READY)
         self.stage.evaluate("b=>{b.click();b.click()}")
         expect(self.install).to_be_enabled()
-        self.assertEqual(self.calls('stage_update'),[dict(expected_version='2.2.0',channel='rust',target='windows-x86_64')])
+        self.assertEqual(self.calls('stage_update'),[dict(expected_version='2.3.0',channel='rust',target='windows-x86_64')])
         expect(self.stage).to_be_disabled()
         self.install.click()
         self.assertEqual(self.calls('apply_staged_update'),[])
         self.loc('[data-install-confirm]').click()
-        self.assertEqual(self.calls('apply_staged_update'),[dict(expected_version='2.2.0',expected_sha256='d'*64)])
+        self.assertEqual(self.calls('apply_staged_update'),[dict(expected_version='2.3.0',expected_sha256='d'*64)])
         expect(self.install).to_be_disabled()
 
     def test_local_verified_package_is_usable_when_release_check_fails(self):
@@ -225,10 +225,10 @@ class Panels(unittest.TestCase):
         # A newer tag and a valid, installable signed package are separate facts.
         upcoming=dict(CHECK, available=False, package_ready=False,
                       version_state="newer",reference_is_newer=True,
-                      reference_release=dict(tag='v2.2.0',notes='- 新地图\n![x](https://example.invalid/i)\n- 批量整理'))
+                      reference_release=dict(tag='v2.3.0',notes='- 新地图\n![x](https://example.invalid/i)\n- 批量整理'))
         self.launch('tools','',dict(get_update_info=UPD,check_for_update=upcoming),
                     "localStorage.removeItem('ctw.updates.onStartup');")
-        expect(self.loc('.up-notify')).to_contain_text("有新版本 v2.2.0",timeout=9000)
+        expect(self.loc('.up-notify')).to_contain_text("有新版本 v2.3.0",timeout=9000)
         self.loc('.up-notify').click()
         expect(self.loc('#update-status')).to_contain_text("有新版本")
         expect(self.loc('#update-auto')).to_be_checked()
@@ -267,7 +267,7 @@ class Panels(unittest.TestCase):
         self.loc('[data-install-confirm]').click()
         self.page.wait_for_function("()=>__calls.includes('apply_staged_update')")
         self.assertEqual(len(self.calls('stage_update')),1)
-        self.assertEqual(self.calls('apply_staged_update'),[dict(expected_version='2.2.0',expected_sha256='d'*64)])
+        self.assertEqual(self.calls('apply_staged_update'),[dict(expected_version='2.3.0',expected_sha256='d'*64)])
         self.assertLess(self.js("__calls.indexOf('stage_update')"),self.js("__calls.lastIndexOf('get_update_info')"))
         self.assertLess(self.js("__calls.lastIndexOf('get_update_info')"),self.js("__calls.indexOf('apply_staged_update')"))
 
@@ -287,7 +287,7 @@ class Panels(unittest.TestCase):
         expect(self.loc("#update-status")).to_contain_text('本机版本较新')
         expect(self.loc(".up-notify")).to_be_hidden()
         expect(self.stage).to_be_disabled()
-        current=dict(prior,latest_version='2.1.0',reference_release=dict(tag='v2.1.0'),
+        current=dict(prior,latest_version='2.2.0',reference_release=dict(tag='v2.2.0'),
                      version_state='current',checked_via='github_page',notice='GitHub API 暂时限流，已改用 GitHub 发布页。')
         self.js("r=>__F.check_for_update=r",current)
         self.check.click()
@@ -314,7 +314,7 @@ class Panels(unittest.TestCase):
 
     def test_network_or_markup_cannot_trigger_installation(self):
         response=dict(CHECK,version_state='newer',available=False,package_ready=False,
-                      reference_release={'tag':'v2.2.0','notes':'- <img src=x onerror="window.injected=1">\n- 安全显示 <b>内容</b>\n- [说明](https://example.invalid)'})
+                      reference_release={'tag':'v2.3.0','notes':'- <img src=x onerror="window.injected=1">\n- 安全显示 <b>内容</b>\n- [说明](https://example.invalid)'})
         self.open_updates(UPD,response)
         expect(self.loc("[data-release-notes] img,[data-release-notes] b,[data-release-notes] a")).to_have_count(0)
         self.assertFalse(self.js("!!window.injected"))

@@ -89,8 +89,19 @@ impl Species {
     }
 }
 impl Profile {
+    pub(super) fn display_name(&self) -> &str {
+        match self.id.as_str() {
+            "imp_cargo" => "搬运小精灵",
+            "hero_werewolf" => "狼人沃尔夫 · 变身形态",
+            _ => &self.name,
+        }
+    }
     fn special_only(&self) -> bool {
-        self.companion() || matches!(route(self), Some(Route::Encounter(_) | Route::Burrow))
+        self.companion()
+            || matches!(
+                route(self),
+                Some(Route::Encounter(_) | Route::Burrow | Route::Carrier)
+            )
     }
     pub(super) fn companion(&self) -> bool {
         self.kind == "pet" && matches!(route(self), Some(Route::Pet(_)))
@@ -127,7 +138,7 @@ impl Profile {
                 None
             }
             "dependent" if self.id == "hero_werewolf" => {
-                Some("这是英雄的变身形态，需要原英雄才能还原。")
+                Some("由沃尔夫进入战斗后变身，脱战后返回原形。请通过沃尔夫雕像招募。")
             }
             "dependent" if self.id.starts_with("hero_") => {
                 Some("英雄需要游戏的招募和初始装备流程。请使用游戏内的英雄招募。")
@@ -136,7 +147,7 @@ impl Profile {
             "colony" => Some("甲虫子代需要对应虫群和王后，无法单独放置"),
             "event" => Some(match self.id.as_str() {
                 "ww_shield_beetle_tail" => "持盾者会自己生成尾部。单独放置尾部无法绑定本体。",
-                "imp_cargo" => "搬运小精灵需要实际的货物和目的仓库，普通小精灵可单独放置。",
+                "imp_cargo" => "搬运小精灵的行为定义未核实，未分派货运任务。",
                 _ => "缺少已核实的完整场景或生成条件。",
             }),
             "ordinary" | "water"

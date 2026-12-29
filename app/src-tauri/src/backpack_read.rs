@@ -4,16 +4,16 @@ use ctw_game::{Dwarf, Game};
 use ctw_memory::MemorySource;
 use serde_json::{json, Value};
 
-#[derive(PartialEq, Debug)]
-struct Contents {
-    begin: u32,
-    end: u32,
-    cap: u32,
-    capacity: i32,
-    ids: Vec<i32>,
+#[derive(PartialEq, Eq, Debug, Clone)]
+pub(crate) struct Contents {
+    pub(crate) begin: u32,
+    pub(crate) end: u32,
+    pub(crate) cap: u32,
+    pub(crate) capacity: i32,
+    pub(crate) ids: Vec<i32>,
 }
 
-fn contents<M: MemorySource>(game: &Game<'_, M>, address: u32) -> Result<Contents, String> {
+pub(crate) fn contents<M: MemorySource>(game: &Game<'_, M>, address: u32) -> Result<Contents, String> {
     let bad = "背包信息不完整，请刷新";
     let array = game
         .peek_bytes(address.checked_add(BACKPACK_BEGIN).ok_or(bad)?, 12)

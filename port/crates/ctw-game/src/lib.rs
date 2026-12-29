@@ -111,7 +111,7 @@ impl<'a, M: MemorySource> Game<'a, M> {
     /// `pm.read_int` —— **有符号** 32 位。原实现用的就是 `ctypes.c_int`。
     fn read_i32(&self, addr: u32) -> Option<i32> {
         let raw = self.mem.read(addr, 4).ok()?;
-        Some(i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+        Some(i32::from_le_bytes(raw.try_into().ok()?))
     }
 
     /// `gp()`：v1 的金币管理器。
@@ -186,7 +186,7 @@ impl<'a, M: MemorySource> Game<'a, M> {
 
     fn read_f32(&self, addr: u32) -> Option<f32> {
         let raw = self.mem.read(addr, 4).ok()?;
-        Some(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+        Some(f32::from_le_bytes(raw.try_into().ok()?))
     }
 
     /// 加密浮点：`f32(enc ^ key)`。原实现用 `struct.pack("I", ...)` 再解成 float。
@@ -552,7 +552,10 @@ pub mod item_offsets {
     /// 数量：加密值 + 密钥，异或后按有符号解释
     pub const COUNT_DEC: u32 = 0x08C;
     pub const COUNT_ENC: u32 = 0x1E4;
-    pub const MAX_SLOTS: u32 = 4096;
+    // Match the largest inventory transaction/history supported by the app.
+    // Names and rows are still read in bounded chunks.
+    pub const MAX_SLOTS: u32 = 10_000;
+    pub const MAX_ID_BYTES: usize = 160;
 }
 
 /// 个人技能槽用的偏移。源码 816-819 行。
@@ -613,7 +616,10 @@ impl<'a, M: MemorySource> Game<'a, M> {
     }
 
     pub fn peek_bytes(&self, address: u32, length: usize) -> Option<Vec<u8>> {
-        self.mem.read(address, length).ok()
+        self.mem
+            .read(address, length)
+            .ok()
+            .filter(|bytes| bytes.len() == length)
     }
 }
 
@@ -1369,9 +1375,15 @@ impl<'a, M: MemorySource> Game<'a, M> {
     }
 }
 
+mod inventory;
+use inventory::decode_item_id;
+pub use inventory::{item_by_index, InventoryRead, ItemTable};
+
 /// 一个物品槽。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
+    /// Bounds from the original vector, even when some records are unusable.
+    pub table: ItemTable,
     pub index: i32,
     pub slot: u32,
     pub name_en: String,
@@ -1385,35 +1397,14 @@ pub struct Item {
     pub shop_price: i32,
 }
 
-/// `_is_known_runtime_item_id` 的**词法部分**。
-///
-/// 原实现还有一层「名字必须在游戏资源 ID 集合里」的过滤（`GAME_RESOURCE_IDS`），
-/// 那个集合是从游戏 data 目录读出来的。这里只做词法校验 —— 少了这一层会多出
-/// 一些相邻字符串（原注释举的例子是 `e582e662e98PTXKernel`），但不会漏掉真物品。
-/// 等接入游戏目录解析后补上。
-fn looks_like_item_id(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() {
-        return false;
-    }
-    if !bytes[0].is_ascii_alphabetic() {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'_' | b'-'))
-}
-
 impl<'a, M: MemorySource> Game<'a, M> {
     // 物品表和名称的分块、回退读取都要求完整数据，不能把短读当作合法 ID。
     fn read_item_bytes(&self, address: u32, length: usize) -> Option<Vec<u8>> {
         self.peek_bytes(address, length)
-            .filter(|b| b.len() == length)
     }
 
     fn read_item_word(&self, address: u32) -> Option<i32> {
-        let bytes = self.peek_bytes(address, 4)?;
-        Some(i32::from_le_bytes(bytes.try_into().ok()?))
+        self.peek_i32(address)
     }
 
     /// `_read_ascii_string`：读 NUL 结尾的 ASCII。
@@ -1427,7 +1418,9 @@ impl<'a, M: MemorySource> Game<'a, M> {
         let Some(raw) = self.read_item_bytes(addr as u32, max_len) else {
             return String::new();
         };
-        let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
+        let Some(end) = raw.iter().position(|b| *b == 0) else {
+            return String::new(); // Never accept a truncated C-string prefix.
+        };
         let slice = &raw[..end];
         if !slice.is_ascii() {
             return String::new();
@@ -1486,32 +1479,66 @@ impl<'a, M: MemorySource> Game<'a, M> {
         text.trim().to_lowercase()
     }
 
-    /// `_read_item_name`：三级回退。
-    ///
-    /// 1. 当作完整 `std::string` 对象读
-    /// 2. 当作裸指针读
-    /// 3. 当作定长缓冲读
+    // A declared string is authoritative. Reinterpreting an invalid/truncated
+    // heap name as inline bytes can turn one mod ID into a different item.
     fn read_item_name(&self, slot: u32, offset: u32) -> String {
-        let address = slot.wrapping_add(offset);
-
-        let name = self.read_native_string_object(address, 64);
-        if name.len() >= 2 && looks_like_item_id(&name) {
-            return name;
+        let Some(address) = slot.checked_add(offset) else {
+            return String::new();
+        };
+        let header = self.read_item_bytes(address, 24);
+        let word = |at: usize| match &header {
+            Some(data) => Some(u32::from_le_bytes(data[at..at + 4].try_into().ok()?)),
+            None => self
+                .read_item_word(address.checked_add(at as u32)?)
+                .map(|v| v as u32),
+        };
+        let size = word(16).map(|n| n as usize);
+        let capacity = word(20).map(|n| n as usize);
+        if let Some(cap) = capacity.filter(|&c| c != 0) {
+            let Some(len) =
+                size.filter(|&n| (1..=item_offsets::MAX_ID_BYTES).contains(&n) && n <= cap)
+            else {
+                return String::new();
+            };
+            let ptr = if cap <= 15 {
+                if let Some(h) = header.as_deref() {
+                    return decode_item_id(&h[..len]);
+                }
+                address
+            } else {
+                let Some(p) = word(0).filter(|&p| valid_runtime_pointer(p as i32)) else {
+                    return String::new();
+                };
+                p
+            };
+            return self
+                .read_item_bytes(ptr, len)
+                .map(|b| decode_item_id(&b))
+                .unwrap_or_default();
         }
-
-        let pointer = self.read_item_word(address).unwrap_or(0);
-        if valid_runtime_pointer(pointer) {
-            let name = self.read_ascii_string(pointer, 32);
-            if name.len() >= 2 && looks_like_item_id(&name) {
+        // Old recordings also use a raw pointer or a fixed C-string. Keep
+        // these fallbacks narrow, especially for incomplete native headers.
+        if capacity.is_none() && size.is_some_and(|n| n > 0) {
+            return String::new();
+        }
+        let legacy = |s: &str| {
+            s.len() >= 2
+                && s.as_bytes()[0].is_ascii_alphabetic()
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        };
+        if let Some(ptr) = word(0).filter(|&p| valid_runtime_pointer(p as i32)) {
+            let name = self.read_ascii_string(ptr as i32, 32);
+            if legacy(&name) {
                 return name;
             }
         }
-
         let name = self.read_ascii_string(address as i32, 16);
-        if name.len() >= 2 && looks_like_item_id(&name) {
-            return name;
+        if legacy(&name) {
+            name
+        } else {
+            String::new()
         }
-        String::new()
     }
 
     /// 从本次读取的完整资源记录解析名称。空项交给原有的三级回退。
@@ -1523,11 +1550,11 @@ impl<'a, M: MemorySource> Game<'a, M> {
             let header = &row[item_offsets::NAME_EN as usize..];
             let size = i32::from_le_bytes(header[16..20].try_into().unwrap());
             let capacity = i32::from_le_bytes(header[20..24].try_into().unwrap());
-            if !(2..=64).contains(&size) || capacity < size {
+            if !(1..=item_offsets::MAX_ID_BYTES as i32).contains(&size) || capacity < size {
                 continue;
             }
             if capacity <= 15 {
-                names[index] = Self::decode_native_string(&header[..size as usize]);
+                names[index] = decode_item_id(&header[..size as usize]);
             } else {
                 let ptr = u32::from_le_bytes(header[..4].try_into().unwrap());
                 if valid_runtime_pointer(ptr as i32) {
@@ -1547,11 +1574,11 @@ impl<'a, M: MemorySource> Game<'a, M> {
             for &(ptr, end, index) in group {
                 if let Some(data) = &bytes {
                     let range = (ptr - start) as usize..(end - start) as usize;
-                    names[index] = Self::decode_native_string(&data[range]);
+                    names[index] = decode_item_id(&data[range]);
                 } else if group.len() > 1 {
                     let len = (end - ptr) as usize;
                     if let Some(raw) = self.read_item_bytes(ptr, len) {
-                        names[index] = Self::decode_native_string(&raw);
+                        names[index] = decode_item_id(&raw);
                     }
                 }
             }
@@ -1563,8 +1590,12 @@ impl<'a, M: MemorySource> Game<'a, M> {
         self.read_item_name(slot, item_offsets::NAME_EN)
     }
 
-    /// `scan_all_items()`（v1 路径）—— 整个物品表。
+    /// Only verified, unambiguous rows. Never use Vec positions as resource IDs.
     pub fn read_items(&mut self, exe_path: Option<&str>) -> Result<Vec<Item>, String> {
+        self.read_inventory(exe_path).map(|scan| scan.items)
+    }
+
+    pub fn read_inventory(&mut self, exe_path: Option<&str>) -> Result<InventoryRead, String> {
         if self.detect_v2(exe_path) {
             return Err("v2 布局的物品扫描尚未移植".to_string());
         }
@@ -1604,7 +1635,14 @@ impl<'a, M: MemorySource> Game<'a, M> {
         const BLOCK_SLOTS: u32 = 128;
         let batched = self.reads.steam == Some(ctw_memory::STEAM_27594712)
             && stride >= item_offsets::NAME_EN + 24;
-        let mut items = Vec::with_capacity(count as usize);
+        let table = ItemTable {
+            start: start as u32,
+            count,
+            stride,
+        };
+        let mut scan = InventoryRead::new(table);
+        let mut names_seen = std::collections::HashSet::new();
+        let mut conflicts = std::collections::HashSet::new();
         let mut block = None;
         let mut names = Vec::new().into_iter();
         for index in 0..count {
@@ -1620,14 +1658,8 @@ impl<'a, M: MemorySource> Game<'a, M> {
                     .unwrap_or_default()
                     .into_iter();
             }
-            let name_en = names
-                .next()
-                .filter(|name| name.len() >= 2 && looks_like_item_id(name))
-                .unwrap_or_else(|| self.read_item_name(slot, item_offsets::NAME_EN));
-            if name_en.is_empty() {
-                continue;
-            }
-
+            // Always consume this slot's batched name, even if its ID is invalid.
+            let parsed = names.next();
             let field = |offset: u32| -> Option<i32> {
                 if let Some(data) = &block {
                     let start = (within * stride) as usize;
@@ -1638,18 +1670,33 @@ impl<'a, M: MemorySource> Game<'a, M> {
                     self.read_item_word(slot.wrapping_add(offset))
                 }
             };
-            let dec = field(item_offsets::COUNT_DEC).ok_or("读取资源数量失败")?;
-            let enc = field(self.reads.count_key).ok_or("读取资源数量校验字段失败")?;
-            let raw = ((enc as u32) ^ (dec as u32)) as i32;
-            let qty = if raw < 0 { 0 } else { raw };
-
-            // 下标必须和槽里记录的 Id 一致，否则说明数组错位了
-            let resource_id = field(item_offsets::RESOURCE_ID);
-            if resource_id != Some(index as i32) {
+            if field(item_offsets::RESOURCE_ID) != Some(index as i32) {
+                scan.invalid_index += 1;
+                scan.note(index);
                 continue;
             }
-
-            items.push(Item {
+            let name_en = parsed
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| self.resource_name(slot));
+            if name_en.is_empty() {
+                scan.invalid_name += 1;
+                scan.note(index);
+                continue;
+            }
+            let key = name_en.to_ascii_lowercase();
+            if !names_seen.insert(key.clone()) {
+                conflicts.insert(key);
+            }
+            let (Some(dec), Some(enc)) =
+                (field(item_offsets::COUNT_DEC), field(self.reads.count_key))
+            else {
+                scan.unreadable_quantity += 1;
+                scan.note(index);
+                continue;
+            };
+            let qty = (enc ^ dec).max(0);
+            scan.items.push(Item {
+                table,
                 index: index as i32,
                 slot,
                 name_en,
@@ -1667,11 +1714,8 @@ impl<'a, M: MemorySource> Game<'a, M> {
             {
                 return Err("读取过程中资源表发生变化，请刷新".into());
             }
-            if items.len() != count as usize {
-                return Err(format!("资源表校验不完整：{} / {count} 条", items.len()));
-            }
         }
-        Ok(items)
+        scan.finish(&conflicts, self.reads.steam.is_some())
     }
 }
 

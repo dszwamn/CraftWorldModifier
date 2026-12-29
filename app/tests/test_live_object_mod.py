@@ -129,7 +129,7 @@ class LiveObjects(unittest.TestCase):
         self.loc = self.page.locator
         self.page.goto((APP/"dist/index.html").as_uri()+"?page=map&view=entities")
         expect(self.loc("#entity-grid .entity-card")).to_have_count(len(data["rows"]))
-        self.assertEqual(self.page.evaluate("window.__CTW_LIVE_VERSION"), "2.1.0")
+        self.assertEqual(self.page.evaluate("window.__CTW_LIVE_VERSION"), "2.2.0")
         self.assertFalse(self.calls("set_map_write_enabled"))
         self.assertFalse(self.loc("[data-install-object-mod],[data-entity-prepare],[data-entity-locate]").count())
 

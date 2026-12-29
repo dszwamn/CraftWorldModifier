@@ -162,10 +162,11 @@ impl<'a> Plan<'a> {
                 plan.lock = requested;
             }
             Request::Whole { quantity, snapshot } => {
-                if !(0..=99999).contains(&quantity) || items.len() > crate::ITEM_BATCH_HISTORY_LIMIT
-                {
+                let total = items.first().ok_or("库存目录为空")?.table.count as usize;
+                if !(0..=99999).contains(&quantity) || total > crate::ITEM_BATCH_HISTORY_LIMIT {
                     return Err("全库数量或条目数不在允许范围".into());
                 }
+                plan.skipped = total - items.len();
                 let mut seen = HashSet::new();
                 let (mut added, mut up, mut down, mut cleared, mut same) =
                     (0usize, 0usize, 0usize, 0usize, 0usize);
@@ -207,7 +208,7 @@ impl<'a> Plan<'a> {
                     return Err("全库数量或目标已变化，请重新预览".into());
                 }
                 plan.preview = snapshot.is_none();
-                plan.summary = json!({"snapshot":digest,"quantity":quantity,"total":items.len(),"added":added,
+                plan.summary = json!({"snapshot":digest,"quantity":quantity,"total":total,"added":added,
                     "increased":up,"decreased":down,"cleared":cleared,"unchanged":same,"skipped":plan.skipped});
             }
         }
@@ -371,7 +372,8 @@ fn commit<M: ctw_memory::MemorySource>(
     let rows: Vec<_> = plan.rows.iter().map(|t| t.row).collect();
     check(p)?;
     let game = Game::new(p, base);
-    let before = game.inventory_counts(items[0].slot, items.len(), &rows)?;
+    let table = items.first().ok_or("库存目录为空")?.table;
+    let before = game.inventory_counts(table.start, table.count as usize, &rows)?;
     let mut changes = Vec::with_capacity(plan.rows.len());
     for (target, n) in plan.rows.iter().zip(before) {
         if !poll && target.row.qty != n {

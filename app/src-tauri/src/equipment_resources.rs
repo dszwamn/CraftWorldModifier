@@ -129,25 +129,12 @@ pub(super) fn resource_files(root: &Path) -> Vec<PathBuf> {
 
 pub(crate) fn numbered_files(root: &Path, prefix: &str) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    collect_dir(&root.join("data"), prefix, None, &mut files);
-    let mut dirs = vec![root.join("mods")];
-    while let Some(dir) = dirs.pop() {
-        if dir
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("data"))
-        {
-            let key = dir.to_string_lossy().to_lowercase();
-            collect_dir(&dir, prefix, Some(&key), &mut files);
-        }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            dirs.extend(entries.flatten().filter_map(|entry| {
-                entry
-                    .file_type()
-                    .ok()
-                    .filter(|kind| kind.is_dir())
-                    .map(|_| entry.path())
-            }));
-        }
+    for (i, dir) in crate::mod_sources::folders(root, "data")
+        .into_iter()
+        .enumerate()
+    {
+        let key = dir.to_string_lossy().to_lowercase();
+        collect_dir(&dir, prefix, (i != 0).then_some(key.as_str()), &mut files);
     }
     files.sort();
     files.into_iter().map(|entry| entry.4).collect()

@@ -838,6 +838,103 @@ class GroundAnimalPicker(unittest.TestCase):
         self.assertEqual(self.calls(),[])
         self.assertFalse(self.page.evaluate("__callArgs.some(x=>x.name.startsWith('spawn_'))"))
 
+
+    def test_werewolf_switches_to_original_hero_site_and_only_reviews_the_statue(self):
+        self.page.evaluate("""()=>{
+           const m=__F.get_ground_animal_map;m.hero_terrain=m.terrain;
+           Object.assign(__F.preview_ground_animal,{pid:m.pid,world_session:m.world_session,signature:'wolf',
+            species:'hero_skjall',mode:'statue',statue:'hero_werewolf_statue'});
+        }""")
+        self.add_profiles(dict(id='hero_skjall',kind='hero',name='狼人沃尔夫',single_only=True,enabled=True,
+                      hero=dict(type='hero',statue='hero_werewolf_statue',state='ready')),
+                     dict(id='hero_werewolf',kind='hero',name='狼人',policy='dependent'))
+        self.select('hero_werewolf')
+        expect(self.q('#cm-rule')).to_contain_text('变身')
+        expect(self.q('#cm-id')).to_contain_text('hero_skjall')
+        self.prepare()
+        expect(self.q('#animal-submit')).to_have_text('放置雕像并招募')
+        self.assertEqual(self.page.evaluate("__callArgs.filter(c=>c.name==='preview_ground_animal').at(-1).args.species"),'hero_skjall')
+        self.assertFalse(self.calls())
+
+    def test_tail_selector_only_submits_body_and_checks_tail_observation(self):
+        self.add_profiles(dict(id='ww_shield_beetle',kind='monster',name='持盾者',single_only=True,enabled=True,policy='event'),
+                          dict(id='ww_shield_beetle_tail',kind='monster',name='尾部',policy='event'))
+        self.page.evaluate("""() =>{
+          __F.preview_ground_animal.species='ww_shield_beetle';
+          Object.assign(__F.spawn_ground_animal,{species:'ww_shield_beetle',nearby_tail:8899});
+        }""")
+        self.select('ww_shield_beetle_tail')
+        expect(self.q('#cm-rule')).to_contain_text('尾部')
+        expect(self.q('[data-animal-mode=many]')).to_be_disabled()
+        self.prepare()
+        expect(self.q('#animal-submit')).to_contain_text('持盾者')
+        self.q('#animal-submit').click()
+        expect(self.q('#animal-receipt')).to_contain_text('新尾部 #8899')
+        self.assertEqual([x['species'] for x in self.calls()],['ww_shield_beetle'])
+        self.assert_unlocked()
+
+    def test_pickup_hint_is_not_a_delivery_and_cancels_stale_watch(self):
+        self.page.evaluate("""()=>{
+            __F.get_ground_animal_map.helpers=[{id:'imp_cargo',serial:718,col:9,row:6}];
+            __F.read_imp_hauling={pid:123,world_session:'a'.repeat(64),ok:true,
+                 drops:[[12,6,3],[24,6,1],[-1,3,1]]};
+        }""")
+        self.add_profiles(dict(id='imp_cargo',kind='animal',enabled=True,single_only=True,policy='event'))
+        self.select('imp_cargo')
+        self.q('#cm-drops').click()
+        expect(self.q('#animal-receipt')).to_contain_text('3 件候选')
+        expect(self.q('[data-x]')).to_have_value('12')
+        self.q('#cm-drops').click()
+        expect(self.q('[data-x]')).to_have_value('24')
+        self.page.evaluate("""()=>{__F.read_imp_hauling={...__F.read_imp_hauling,serial:718,local:true,
+           state:'carrying',col:10,row:6,item:{id:0,name:'泥土',qty:19,loaded:true}}}""")
+        self.q('#cm-watch').click()
+        expect(self.q('#animal-receipt')).to_contain_text('正在搬运 泥土')
+        expect(self.q('[data-review]')).to_be_disabled()
+        self.page.evaluate("""()=>{__F.read_imp_hauling={...__F.read_imp_hauling,state:'idle',
+           item:{id:0,name:'泥土',qty:20,loaded:false}}}""")
+        expect(self.q('#animal-receipt')).to_contain_text('19 → 20')
+        self.q('#cm-stop-watch').click()
+        self.page.evaluate("__F.read_imp_hauling.serial=902")
+        self.q('#cm-watch').click()
+        expect(self.q('#animal-receipt')).to_contain_text('个体变化')
+        self.assertFalse(self.calls())
+
+    def test_shaman_alternate_preview_vs_read_only_occupant(self):
+        self.page.evaluate("""()=>{
+            const m=__F.get_ground_animal_map;
+            m.helpers=[{id:'altar_shaman_mods',serial:919,col:21,row:6}];
+            m.sites={shaman:m.terrain};
+            __F.preview_ground_animal.species='altar_shaman';
+        }""")
+        base=dict(kind='boss',single_only=True,policy='event',site_hint='干燥地面',habitat='shaman',area=[0,1,0])
+        self.add_profiles(dict(id='altar_shaman',name='圣坛萨满',enabled=True,**base),
+            dict(id='altar_shaman_mods',name='祭坛萨满',reason='已有同类',count=1,**base))
+        self.select('altar_shaman_mods')
+        expect(self.q('.cm-hero-bar')).to_be_visible()
+        expect(self.q('#cm-rule')).to_contain_text('#919')
+        expect(self.q('[data-review]')).not_to_be_visible()
+        self.select('altar_shaman')
+        self.q('#cm-shaman').click()
+        expect(self.q('[data-animal-mode=many]')).to_be_disabled()
+        self.prepare()
+        expect(self.q('#animal-receipt')).to_contain_text('另一种萨满')
+        self.q('#animal-back').click()
+        self.assertFalse(self.calls())
+
+    def test_bound_and_unbound_imps_are_not_substitutes(self):
+        self.add_profiles(dict(id='imp',kind='animal',name='小精灵',enabled=True,policy='ordinary'),
+                          dict(id='imp_cargo',kind='animal',name='搬运小精灵',enabled=True,single_only=True,policy='event',
+                               notice='不分派货单'))
+        self.select('imp_cargo')
+        self.page.evaluate("__F.preview_ground_animal.species='imp_cargo';__F.spawn_ground_animal.species='imp_cargo'")
+        expect(self.q('[data-animal-mode=many]')).to_be_disabled()
+        self.prepare()
+        expect(self.q('#animal-receipt')).to_contain_text('货单')
+        self.q('#animal-submit').click()
+        expect(self.q('#animal-receipt')).to_contain_text('未绑定货单')
+        self.assertEqual([x['species'] for x in self.calls()],['imp_cargo'])
+
     def test_hero_routes_use_exact_statue_ids_and_allow_zero_stock(self):
         self.add_profiles(dict(id='hero_scientist',name='科学家',policy='dependent'),
             dict(id='hero_werewolf',name='狼人',policy='dependent'))

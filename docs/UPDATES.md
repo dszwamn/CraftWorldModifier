@@ -1,4 +1,4 @@
-# 2.1 更新与本地构建
+# 2.2 更新与本地构建
 
 Windows 64 位用户下载 `ctw-app.exe` 即可使用。本地构建不会自动发布到 GitHub。
 
@@ -7,7 +7,7 @@ Windows 64 位用户下载 `ctw-app.exe` 即可使用。本地构建不会自动
 - 首次启动默认检查正式版，每次启动最多自动查一次。可在「设置与工具 → 更新中心」关闭，也可以点击「检查更新」立即查询。后台检查不会下载 EXE。
 - 主渠道访问本项目的 GitHub 最新正式版。遇到限流时，在服务端给出的等待期内改查公开发布页。版本号、摘要和可安装性分别判断。查询失败时仍可打开 [GitHub 发布页](https://github.com/dszwamn/CraftWorldModifier/releases/latest)。
 - 提示新版后，可选择一键更新，或先下载再重启。没有可信签名时只提供版本信息和发布页入口。自定义更新源需要单独提供公钥。
-- v1.2 识别 `CraftWorldModifier.exe`，备用查询还依赖 `SHA256SUMS.txt` 内同名记录。v2.0.0 没有内置验证公钥，从 2.0.0 升到 2.1 需要手动下载。已发布的 2.0.0 EXE 不会因更新源码而改变。
+- v1.2 识别 `CraftWorldModifier.exe`，备用查询还依赖 `SHA256SUMS.txt` 内同名记录。v2.0.0 没有内置验证公钥，从 2.0.0 升到 2.2 需要手动下载。2.1 用户可通过更新中心升级。已发布的 2.0.0 EXE 不会因更新源码而改变。
 
 ## 维护者签名
 
@@ -27,7 +27,7 @@ cargo run --locked --manifest-path .\app\src-tauri\Cargo.toml --example update_r
 
 ```powershell
 pwsh -NoProfile -File .\app\build.ps1
-pwsh -NoProfile -File .\app\prepare-update.ps1 -Executable .\app\src-tauri\target\release\ctw-app.exe -OutputDirectory .\release\v2.1.0
+pwsh -NoProfile -File .\app\prepare-update.ps1 -Executable .\app\src-tauri\target\release\ctw-app.exe -OutputDirectory .\release\v2.2.0
 ```
 
 默认生成同内容的 `ctw-app.exe` 和 `CraftWorldModifier.exe`、`ctw-app.manifest.json`、`ctw-app.manifest.sig`、`SHA256SUMS.txt` 及简短的版本说明。校验文件应保持原名。生成后不要再修改 EXE 或重新排版签名清单。正式发布时应使用与清单完全相同的版本标签和对应的附件，避免只上传 EXE。
@@ -37,7 +37,7 @@ pwsh -NoProfile -File .\app\prepare-update.ps1 -Executable .\app\src-tauri\targe
 ```powershell
 cargo test --locked --manifest-path .\app\src-tauri\Cargo.toml --bin ctw-app updates::
 cargo test --locked --manifest-path .\app\src-tauri\Cargo.toml --example update_release
-$env:CTW_TEST_SIGNED_RELEASE = (Resolve-Path .\release\v2.1.0).Path
+$env:CTW_TEST_SIGNED_RELEASE = (Resolve-Path .\release\v2.2.0).Path
 cargo test --locked --manifest-path .\app\src-tauri\Cargo.toml --bin ctw-app verify_local_release_with_included_key -- --ignored --nocapture
 ```
 

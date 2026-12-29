@@ -117,6 +117,72 @@ class InventoryPages(unittest.TestCase):
         expect(self.field).to_have_value("1")
         expect(self.rows).to_have_count(50)
 
+    def mod_inventory(self):
+        # Physical slot 17 is absent. The catalog contains zero-quantity rows
+        # and is sorted independently of the in-game resource numbers.
+        rows = [dict(row, index=i) for i, row in enumerate(self.stock["items"][:2097]) if i != 17]
+        rows[50], rows[51] = rows[51], rows[50]
+        self.stock.update(slots=2097, items=rows, stocked=107, skipped=1,
+                          inventory_warning="已读取 2096 / 2097 个资源槽，跳过 1 项。涉及编号 #17。")
+        return rows
+
+    def test_mod_missing_slot_paging_edit_details_and_full_refresh(self):
+        rows = self.mod_inventory()
+        self.data["modify_item_qty"] = dict(stock_result(123, [("live_item_52", "0x20340", 252, 12)]),
+                                            before=252, after=12, changed=True)
+        self.open()
+        notice = self.loc("#item-skipped")
+        expect(notice).to_have_text("已跳过 1 项")
+        expect(self.loc("#item-range")).to_have_text("1–50 / 107 项")
+        notice.click()
+        expect(self.loc("#item-skip-detail")).to_contain_text("2096 / 2097")
+        expect(self.loc("#item-skip-detail")).to_contain_text("#17")
+        self.loc('[data-action="close-dialog"]').click()
+        self.status.select_option("all")
+        expect(self.loc("#item-range")).to_have_text("1–50 / 2096 项")
+        expect(self.loc("#item-page-count")).to_have_text("/ 42")
+        self.assertTrue(self.loc("#item-pages").evaluate("e=>e.scrollWidth<=e.clientWidth"))
+        self.jump(42)
+        expect(self.rows).to_have_count(46)
+        expect(self.rows.last).to_contain_text("live_item_2096")
+        self.jump(2)
+        expect(self.rows.first).to_contain_text("live_item_52")
+        self.rows.first.locator("b").click()
+        self.loc("#item-amount").fill("12")
+        self.js("__F.read_items.items[50].qty=12")
+        self.loc('[data-action="apply-item"]').click()
+        expect(self.rows.first.locator("td:nth-child(4)")).to_have_text("12")
+        self.assertEqual(self.js("__callArgs.find(x=>x.name==='modify_item_qty').args"),
+                         dict(stock_source(123), name_en="live_item_52", slot="0x20340", before=252, qty=12))
+        self.rows.first.locator("input").check()
+        self.js("""() => {
+            const v=__F.read_items;
+            v.items.push({...v.items[0],index:17,slot:'0x20110',qty:0,name_en:'pack:家具.door'});
+            v.skipped=0; delete v.inventory_warning; v.catalog_token='e'.repeat(64);
+            return CTWLive.refresh();
+        }""")
+        expect(notice).to_be_hidden()
+        expect(self.loc("#bulk-label")).to_have_text("已选 0 项")
+        self.search.fill("pack:家具.door")
+        expect(self.rows).to_have_count(1)
+        expect(self.rows.first).to_contain_text("pack:家具.door")
+
+    def test_mod_partial_payload_must_account_for_every_slot(self):
+        self.mod_inventory()
+        self.open()
+        for change in [
+            "s.skipped=2", "s.skipped=-1", "delete s.inventory_warning", "s.stocked++",
+            "s.items[0].index=s.items[1].index", "s.items[0].index=2097",
+            "s.items[0].name_en=s.items[1].name_en.toUpperCase()", "s.items.pop()",
+        ]:
+            self.js("data=>{__F.read_items=data;const s=__F.read_items;" + change +
+                    ";return CTWLive.refresh()}", self.stock)
+            expect(self.rows).to_have_count(0)
+            expect(self.loc("#items-body")).to_contain_text("库存读数不完整")
+            expect(self.loc("#item-skipped")).to_be_hidden()
+            self.js("data=>{__F.read_items=data;return CTWLive.refresh()}", self.stock)
+            expect(self.rows).to_have_count(50)
+
     def test_cross_page_checks_and_quantity(self):
         self.data["modify_item_qty"] = dict(stock_result(123, [("live_item_52", "0x20340", 252, 12)]),
                                             before=252, after=12, changed=True)

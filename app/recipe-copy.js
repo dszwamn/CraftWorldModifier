@@ -4,7 +4,7 @@
   const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
   const key=r=>JSON.stringify([r.file,r.index]);
   const same=(a,b)=>a.length===b.length && a.every((v,i)=>v===b[i]);
-  const material=v=>typeof v==='string'&&v.length<=512&&(v===''||/^[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*$/.test(v));
+  const material=v=>typeof v==='string'&&v.length<=512&&(v===''||/^[\p{L}\p{N}_]+(?:[-.:][\p{L}\p{N}_]+)*$/u.test(v));
   const grid=g=>Array.isArray(g)&&g.length===9&&g.every(material);
   const quantity=n=>Number.isInteger(n)&&n>0&&n<=1000000;
   const validYield=r=>(r.output_count===undefined&&r.before_output_count===undefined)||

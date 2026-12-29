@@ -116,7 +116,13 @@ impl ReadLayout {
                 quest_manager: Some(0xe90554),
                 quest_vtable: Some(0xc79d60),
                 quest_manager_vtables: Some((0xc7a370, 0xc7a378)),
-                weather: None,
+                weather: Some(WeatherLayout {
+                    singleton: 0xe91074,
+                    vtable_1: 0xc8968c,
+                    vtable_2: 0xc89694,
+                    lightning_state: 0xeaf520,
+                    lightning_timer: 0xeaf524,
+                }),
             },
             Some(build) => Self::unverified_steam(build),
             None => Self {
@@ -295,31 +301,55 @@ impl<M: MemorySource> Game<'_, M> {
         let size = self.reads.resource_size;
         if !valid_runtime_pointer(start as i32)
             || !valid_runtime_pointer(end as i32)
+            || size < item_offsets::NAME_EN + 24
             || span % size != 0
             || span / size > item_offsets::MAX_SLOTS
         {
             return None;
         }
-        for index in 0..span / size {
-            let slot = start + index * size;
-            if self.read_item_name(slot, item_offsets::NAME_EN) != "money" {
-                continue;
+        // The wallet must be unique. Avoid reading thousands of unrelated
+        // external string buffers when a mod adds many materials.
+        let count = span / size;
+        let mut found = None;
+        for first in (0..count).step_by(128) {
+            let n = (count - first).min(128);
+            let block = self.peek_bytes(start + first * size, (n * size) as usize);
+            for i in 0..n {
+                if let Some(data) = &block {
+                    let offset = (i * size + item_offsets::NAME_EN) as usize;
+                    let header = &data[offset..offset + 24];
+                    let len = u32::from_le_bytes(header[16..20].try_into().ok()?);
+                    let cap = u32::from_le_bytes(header[20..24].try_into().ok()?);
+                    if cap != 0
+                        && (len != 5 || (cap <= 15 && !header[..5].eq_ignore_ascii_case(b"money")))
+                    {
+                        continue;
+                    }
+                }
+                let index = first + i;
+                let slot = start + index * size;
+                if !self.resource_name(slot).eq_ignore_ascii_case("money") {
+                    continue;
+                }
+                if found.is_some()
+                    || self.peek_i32(slot + item_offsets::RESOURCE_ID)? as u32 != index
+                {
+                    return None;
+                }
+                found = Some(slot);
             }
-            if self.peek_i32(slot + item_offsets::RESOURCE_ID)? as u32 != index {
-                return None;
-            }
-            let key = slot + self.reads.count_key;
-            let first = self.peek_i32(slot + item_offsets::COUNT_DEC)? ^ self.peek_i32(key)?;
-            let second = self.peek_i32(key + 4)? ^ self.peek_i32(key + 8)?;
-            if self.peek_i32(self.base.checked_add(self.reads.world)?)? != world
-                || self.peek_i32(world as u32 + item_offsets::ARR_START)? as u32 != start
-                || self.peek_i32(world as u32 + item_offsets::ARR_END)? as u32 != end
-            {
-                return None;
-            }
-            return (first == second && first >= 0).then_some((slot, first as u32));
         }
-        None
+        let slot = found?;
+        let key = slot + self.reads.count_key;
+        let first = self.peek_i32(slot + item_offsets::COUNT_DEC)? ^ self.peek_i32(key)?;
+        let second = self.peek_i32(key + 4)? ^ self.peek_i32(key + 8)?;
+        if self.peek_i32(self.base.checked_add(self.reads.world)?)? != world
+            || self.peek_i32(world as u32 + item_offsets::ARR_START)? as u32 != start
+            || self.peek_i32(world as u32 + item_offsets::ARR_END)? as u32 != end
+        {
+            return None;
+        }
+        (first == second && first >= 0).then_some((slot, first as u32))
     }
 }
 

@@ -71,12 +71,12 @@ impl Scene {
                 {
                     serials.insert(key.clone(), serial);
                     if let Some(id) = obj["id"].as_str().filter(|id| {
-                        *id == obj["item_id"] && crate::special_entities::policy::known(id)
+                        *id == obj["item_id"]
+                            && (crate::special_entities::policy::known(id)
+                                || crate::special_entities::policy::map_target(id).is_some())
                     }) {
                         bound_items.insert(key.clone());
-                        if obj["removable"] == true
-                            && crate::special_entities::policy::removable(id)
-                        {
+                        if crate::special_entities::policy::removal_allowed(id, obj) {
                             removable.insert(key.clone());
                         }
                     }
@@ -156,6 +156,20 @@ impl Scene {
             .contains(&key)
             .then(|| self.serials.get(&key).copied())
             .flatten()
+    }
+    // Also check the most recent snapshot, including after the original
+    // scene was compared. Moving an item need not change its serial.
+    pub(super) fn matches_removal(&self, address: &str, row: &Value) -> bool {
+        let key = address.to_ascii_lowercase();
+        self.rows.get(&key).is_some_and(|a| {
+            row["id"] == a.id
+                && row["col"] == a.col
+                && row["row"] == a.row
+                && self
+                    .approved_serial(&key)
+                    .is_some_and(|n| row["serial"] == n)
+                && crate::special_entities::policy::removal_allowed(&a.id, row)
+        })
     }
     pub(super) fn validate_removal(&self, cells: &[Vec<i32>], targets: &[u32]) -> Result<()> {
         let mut area = BTreeSet::new();
@@ -611,6 +625,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(review.scene.approved_serial("0xA1"), Some(53));
+        let initial = &s["entities"][0];
+        assert!(review.scene.matches_removal("0xA1", initial));
+        for field in ["col", "row", "serial"] {
+            let mut moved = initial.clone();
+            moved[field] = json!(initial[field].as_u64().unwrap() + 1);
+            assert!(!review.scene.matches_removal("0xA1", &moved));
+        }
+        let mut different = initial.clone();
+        different["id"] = json!("scroll_chest");
+        different["item_id"] = json!("scroll_chest");
+        assert!(!review.scene.matches_removal("0xA1", &different));
         s["entities"][0]["serial"] = json!(54);
         let changed = parse(&s).unwrap();
         assert!(review.scene.unchanged(&changed).is_err());

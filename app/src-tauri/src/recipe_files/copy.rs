@@ -127,7 +127,8 @@ fn rewrite(
     known: Option<&BTreeSet<String>>,
 ) -> Result<(Vec<u8>, usize)> {
     let xml = text(original)?;
-    let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+    let (_, view) = crate::xml_copy::view(xml.as_bytes())?;
+    let doc = roxmltree::Document::parse(&view).map_err(|e| e.to_string())?;
     let rows = nodes(&doc).collect::<Vec<_>>();
     let mut patches = Vec::new();
     let mut seen = BTreeSet::new();
@@ -195,7 +196,8 @@ fn rewrite(
         cursor = range.end;
     }
     updated.push_str(&xml[cursor..]);
-    let checked = roxmltree::Document::parse(&updated).map_err(|e| e.to_string())?;
+    let (_, view_after) = crate::xml_copy::view(updated.as_bytes())?;
+    let checked = roxmltree::Document::parse(&view_after).map_err(|e| e.to_string())?;
     let result = nodes(&checked).collect::<Vec<_>>();
     if rows.len() != result.len()
         || updates.iter().any(|u| {

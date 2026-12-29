@@ -5,6 +5,7 @@ use super::{
     anchor_cell, object_id_from, object_vector, read_u32, valid_pointer, DESTROYED_OFFSET,
     NAME_OFFSET, X_OFFSET, Y_OFFSET,
 };
+use crate::special_entities::policy;
 use ctw_memory::{MemorySource, STEAM_27594712};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -377,11 +378,10 @@ impl Row {
     }
 
     fn candidate(&self) -> bool {
-        crate::special_entities::policy::known(&self.id)
-            || crate::special_entities::recruitment::is_statue(&self.id)
+        policy::known(&self.id) || policy::map_target(&self.id).is_some()
     }
 
-    fn removable(&self, dims: crate::MapDimensions) -> bool {
+    fn stable_item(&self, dims: crate::MapDimensions) -> bool {
         let (Some(tr), Some(item)) = (self.identity, self.item.as_ref()) else {
             return false;
         };
@@ -390,7 +390,6 @@ impl Row {
         let (x, y) = (self.number(X_OFFSET), self.number(Y_OFFSET));
         let (col, row) = tr.cell;
         self.registered
-            && crate::special_entities::policy::removable(&self.id)
             && item.idle
             && item.name == self.id
             && item.using_block == Some(u32::MAX)
@@ -401,14 +400,42 @@ impl Row {
             && y == (row as f32 + 0.5) * ch
     }
 
-    pub(super) fn extend(&self, entity: &mut Value, dims: crate::MapDimensions) {
+    pub(super) fn extend(&self, entity: &mut Value, dims: crate::MapDimensions, base: u32) {
         let serial = self
             .identity
             .filter(|_| self.registered)
             .map_or(0, |t| t.serial);
         entity["registered"] = json!(self.registered);
         entity["serial"] = json!(serial);
-        entity["removable"] = json!(self.removable(dims));
+        let stable = self.stable_item(dims);
+        let direct = policy::map_target(&self.id);
+        let ordinary = stable && direct.is_none() && policy::removable(&self.id);
+        let allowed = ordinary
+            || (stable
+                && direct
+                    .is_some_and(|kind| self.vtable().checked_sub(base) == Some(kind.class())));
+        entity["removable"] = json!(ordinary);
+        entity["map_removable"] = json!(allowed);
+        if let Some(role) = direct {
+            entity["map_single"] = json!(true);
+            entity["map_warning"] = json!(role.warning());
+        } else if let Some(rule) = policy::rule(&self.id) {
+            entity["map_warning"] = json!(rule.warning);
+        }
+        if !allowed {
+            let reason = if self.id == "home" {
+                "主门同时是主仓库，关系到库存和居民到达，已保留。"
+            } else if !policy::map_removable(&self.id) {
+                "该类型暂不支持单独移除。"
+            } else if !self.registered || self.item.is_none() {
+                "未核实本局的登记编号与物件定义，请刷新地图。"
+            } else if !stable {
+                "物件正被使用、绑定方块或位置有变化，暂时无法安全移除。"
+            } else {
+                "与本版本的物件类型不符，已保留。"
+            };
+            entity["map_remove_reason"] = json!(reason);
+        }
         if self.registered && self.candidate() {
             entity["item_id"] = json!(self.item.as_ref().map(|i| &i.name));
         }
@@ -608,7 +635,7 @@ mod tests {
                 .map(|row| {
                     let row = row.ok_or(STALE)?;
                     let mut out = json!({"id":row.id});
-                    row.extend(&mut out, DIMS);
+                    row.extend(&mut out, DIMS, BASE);
                     Ok(out)
                 })
                 .collect()
@@ -777,6 +804,59 @@ mod tests {
         assert!(registered_item(&p, W, "dragon_egg").is_err());
         assert_eq!(registered_item(&p, W, "scroll_chest"), Ok(Some(B)));
         assert!(!palette.contains_key("evil_chest"));
+    }
+
+    #[test]
+    fn targeted_statues_and_level_gates_need_confirmed_identity_and_class() {
+        let roles = crate::special_entities::recruitment::HEROES
+            .iter()
+            .flat_map(|(_, id)| [id.to_string(), format!("{id}_broken")])
+            .chain(["portal", "primal_portal"].map(String::from));
+        for id in roles {
+            let mut p = sample();
+            let name_len = id.len();
+            p.name(B, &id, name_len > 15);
+            let s = CHEST + NAME_OFFSET;
+            p.bytes(s, &[0; 24]);
+            if name_len > 15 {
+                p.set(s, HEAP);
+                p.set(s + 20, 31);
+            } else {
+                p.bytes(s, id.as_bytes());
+                p.set(s + 20, 15);
+            }
+            p.set(s + 16, name_len as u32);
+            let roles = policy::map_target(&id).unwrap();
+            let wrong = p.rows().unwrap();
+            assert_eq!(wrong[1]["map_removable"], false, "{id}");
+            p.set(CHEST, BASE + roles.class());
+            let row = &p.rows().unwrap()[1];
+            assert_eq!(row["id"], id);
+            assert!(policy::removal_allowed(&id, row), "{id} {row}");
+            assert_eq!(row["map_single"], true);
+            assert_eq!(row["removable"], false);
+            assert!(!policy::copyable(&id));
+            assert!(row["map_warning"].is_string());
+            p.set(CHEST + USING_BUILD_BLOCK, 1);
+            assert_eq!(p.rows().unwrap()[1]["map_removable"], false);
+            p.set(CHEST + USING_BUILD_BLOCK, u32::MAX);
+            p.bytes(CHEST + 0xdc, &[1]);
+            assert_eq!(p.rows().unwrap()[1]["map_removable"], false);
+            p.bytes(CHEST + 0xdc, &[0]);
+            p.set(TR2 + 0x7c, 100);
+            assert_eq!(p.rows().unwrap()[1]["map_removable"], false);
+        }
+        for other in [
+            "home",
+            "hero_barry",
+            "hero_barry_statue_copy",
+            "other_statue",
+            "my_portal",
+            "portal_part1",
+        ] {
+            assert!(policy::map_target(other).is_none());
+            assert!(!policy::map_removable(other));
+        }
     }
 
     #[test]
@@ -968,4 +1048,47 @@ mod tests {
             assert!(p.rows().is_err());
         }
     }
+}
+
+/// The map UI uses the same read-only scene here. Do not request occupancy
+/// callbacks or submit game operations while inspecting a running single-player map.
+#[test]
+#[ignore = "read-only: requires a user-loaded local map"]
+fn inspect_map_object_choices_read_only() {
+    use ctw_memory::LiveProcess;
+    let mut p = LiveProcess::attach(crate::GAME_EXE).unwrap();
+    let base = p.base;
+    let dims = crate::map_dimensions(&mut p, base).unwrap();
+    let data = super::scan_from(&mut p, dims, Some(false), false).unwrap();
+    assert_eq!(data["read_only"], true);
+    let rows = data["entities"].as_array().unwrap();
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut diagnostics = Vec::new();
+    for r in rows {
+        let id = r["id"].as_str().unwrap();
+        *counts.entry(id.to_owned()).or_default() += 1;
+        if !id.contains("statue") && !id.contains("portal") && !matches!(id, "home" | "lighthouse")
+        {
+            continue;
+        }
+        let addr = u32::from_str_radix(&r["address"].as_str().unwrap()[2..], 16).unwrap();
+        let it = registered_item(&p, dims.1, id).unwrap_or_default();
+        let verified = it.is_some_and(|i| Some(i) == read_u32(&p, addr + ITEM));
+        let idle =
+            it.is_some_and(|i| crate::special_entities::check_item_lifecycle(&p, addr, i).is_ok());
+        if policy::map_target(id).is_some() && r["map_removable"] == true {
+            assert!(verified && idle && r["removable"] == false);
+            assert!(policy::removal_allowed(id, r));
+        }
+        assert!(id != "home" || r["map_removable"] == false);
+        diagnostics.push(json!({"id":id,"name":r["name"],"slot":r["serial"],
+            "cell":[r["col"],r["row"]],"registered_item":verified,"idle":idle,
+            "map_allowed":r["map_removable"],"item_id":r["item_id"]}));
+    }
+    assert!(crate::map_source_unchanged(&mut p, base, dims));
+    eprintln!(
+        "MAP_OBJECTS_ONLY {}",
+        json!({"size":[dims.2,dims.3],"counts":counts,
+        "incomplete":[data["transient_failures"].clone(),data["unreadable_objects"].clone()],"examples":diagnostics})
+    );
 }

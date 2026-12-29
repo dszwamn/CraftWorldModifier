@@ -115,3 +115,14 @@ fn gold_partial_failure_restores_first_copy_and_read_profiles_receive_no_writes(
         assert_eq!(fault.writes, if build.is_none() { 4 } else { 0 });
     }
 }
+
+#[test]
+fn ambiguous_mod_wallet_never_targets_the_first_match() {
+    let mut memory = fixture(42);
+    memory.write(TABLE + items::NAME_EN, b"MONEY").unwrap();
+    let before = memory.snapshot();
+    let mut game = Game::new(&mut memory, BASE);
+    assert_eq!(game.read_money(), None);
+    assert!(game.write_gold_checked(42, 80).is_err());
+    assert!(before == memory.snapshot());
+}

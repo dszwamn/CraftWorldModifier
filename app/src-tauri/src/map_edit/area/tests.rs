@@ -33,6 +33,7 @@ fn plan(n: usize) -> Plan {
             right: 19,
             top: 0,
             bottom: 12,
+            runs: None,
         },
         mode: Mode::Fill,
         front: Some(Layer {
@@ -322,6 +323,7 @@ fn current_world_private_rectangles() {
         right: w - 1,
         top: h - 13,
         bottom: h - 1,
+        runs: None,
     };
     let indices: Vec<_> = (a.top..=a.bottom)
         .flat_map(|y| (a.left..=a.right).map(move |x| (y * w + x) as usize))
@@ -352,7 +354,7 @@ fn current_world_private_rectangles() {
             source: (mode == Mode::Replace).then_some(from),
         };
         let mut plan = Plan {
-            bounds: a,
+            bounds: a.clone(),
             mode,
             front: (!env && f == 1).then(|| spec(old_front)),
             inner: (!env && b == 1).then(|| spec(old_inner)),
@@ -411,4 +413,83 @@ fn current_world_private_rectangles() {
         changed,
         original.len()
     );
+}
+
+#[test]
+fn disjoint_spans_touch_only_selected_cells_and_undo_them_as_one_edit() {
+    let (mut m, mut e) = env();
+    let spans = json!([[1, 2, 3], [1, 8, 8], [6, 4, 5]]);
+    let p: Plan = serde_json::from_value(json!({
+        "bounds":{"left":2,"right":8,"top":1,"bottom":6,"runs":spans},
+        "mode":"fill","front":{"target":1},"inner":{"target":9},
+        "expected":{"front":[0,0,0,0,0],"inner":[8,8,8,8,8]},"changes":5
+    }))
+    .unwrap();
+    let before = m.read(BASE, LIMIT * BYTES).unwrap();
+    let sent = apply(&mut e, &mut m, DIMS, p, unchanged).unwrap();
+    assert_eq!(sent["cells"], 5);
+    assert_eq!(sent["changed"], 5);
+    assert_eq!(sent["bounds"]["runs"], spans);
+    let addr = |i: usize| BASE + (i * BYTES) as u32;
+    for i in 0..LIMIT {
+        let mut expected = before[i * BYTES..(i + 1) * BYTES].to_vec();
+        if [22, 23, 28, 124, 125].contains(&i) {
+            expected[..4].copy_from_slice(&[1, 0, 9, 0]);
+        }
+        assert_eq!(m.read(addr(i), BYTES).unwrap(), expected);
+    }
+    m.write(addr(24), &[11, 0]).unwrap();
+    let r = undo(
+        &mut e,
+        &mut m,
+        DIMS,
+        sent["undo_id"].as_u64().unwrap(),
+        unchanged,
+    )
+    .unwrap();
+    assert_eq!(r["bounds"], sent["bounds"]);
+    assert_eq!(r["cells"], 5);
+    let mut expected = before;
+    expected[24 * BYTES] = 11;
+    assert_eq!(m.read(BASE, LIMIT * BYTES).unwrap(), expected);
+}
+#[test]
+fn sparse_masks_require_exact_non_overlapping_ordered_rows() {
+    let (mut m, mut e) = env();
+    let before = m.read(BASE, LIMIT * BYTES).unwrap();
+    for runs in [
+        json!(null),
+        json!([]),
+        json!([[0, 0, 0], [12, 18, 18]]),
+        json!([[0, 0, 19], [0, 6, 7], [12, 0, 19]]),
+        json!([[0, 0, 4], [0, 5, 9], [12, 10, 19]]),
+        json!([[0, 0, 0], [12, 19, 19], [3, 1, 1]]),
+        json!([[0, 0, 0], [12, 0, 20]]),
+        json!([[0, 2, 1], [12, 0, 19]]),
+    ] {
+        let p = serde_json::from_value::<Plan>(json!({
+            "bounds":{"left":0,"right":19,"top":0,"bottom":12,"runs":runs},
+            "mode":"clear","front":{"target":65535},
+            "expected":{"front":vec![0;LIMIT]},"changes":LIMIT
+        }));
+        if let Ok(p) = p {
+            assert!(p.bounds.dimensions(DIMS).is_err());
+            assert!(apply(&mut e, &mut m, DIMS, p, unchanged).is_err());
+        }
+        assert_eq!(m.read(BASE, LIMIT * BYTES).unwrap(), before);
+    }
+}
+#[test]
+fn corners_are_not_a_whole_world_command_and_stale_second_point_prevents_every_write() {
+    let (mut m, mut e) = env();
+    let mut p = environment();
+    p.bounds.runs = Some(vec![[0, 0, 0], [12, 19, 19]]);
+    p.expected.water = Some(vec![10, 9]);
+    p.expected.explored = Some(vec![1, 1]);
+    p.changes = 2;
+    assert!(check_world_request(&p, DIMS, Whole::Explore).is_err());
+    let before = m.read(BASE, LIMIT * BYTES).unwrap();
+    assert!(apply(&mut e, &mut m, DIMS, p, unchanged).is_err());
+    assert_eq!(m.read(BASE, LIMIT * BYTES).unwrap(), before);
+    assert!(e.undo_area.is_none());
 }

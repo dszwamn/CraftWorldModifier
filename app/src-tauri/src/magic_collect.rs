@@ -1,4 +1,4 @@
-mod receipt;
+pub(crate) mod receipt;
 use ctw_game::Game;
 use ctw_memory::LiveProcess;
 use serde_json::json;

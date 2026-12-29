@@ -91,18 +91,7 @@ struct Stamp {
     modified: Option<SystemTime>,
 }
 
-// Check components before descending, including Windows junctions.
-fn metadata(path: &Path) -> Option<fs::Metadata> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return None;
-        }
-    }
-    (!meta.is_symlink()).then_some(meta)
-}
+use crate::mod_sources::plain as metadata;
 
 fn stamp(path: PathBuf, limit: usize) -> Option<Stamp> {
     let meta = metadata(&path)?;
@@ -147,22 +136,10 @@ fn catalogs(root: &Path) -> Vec<Stamp> {
     let mods = root.join("mods");
     let mut roots = vec![root.to_owned()];
     if metadata(&mods).is_some_and(|m| m.is_dir()) {
-        let settings = stamp(mods.join("mods.txt"), 65536)
-            .and_then(|f| f.read())
-            .and_then(|b| String::from_utf8(b).ok())
-            .unwrap_or_default();
-        let disabled: HashSet<_> = settings
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.split(';').skip(1);
-                let id = parts.next()?.trim();
-                (!parts.next()?.trim().eq_ignore_ascii_case("enabled"))
-                    .then(|| id.to_ascii_lowercase())
-            })
-            .collect();
+        let disabled = crate::mod_sources::disabled(&mods);
         for dir in entries(&mods, 128) {
             if let Some(id) = dir.file_name().and_then(|s| s.to_str()) {
-                if !disabled.contains(&id.to_ascii_lowercase())
+                if !disabled.contains(&id.to_lowercase())
                     && metadata(&dir).is_some_and(|m| m.is_dir())
                 {
                     roots.push(dir);

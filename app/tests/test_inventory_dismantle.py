@@ -84,7 +84,7 @@ class DismantleUI(unittest.TestCase):
         self.page.goto((APP/'dist/index.html').as_uri()+'?page=items')
         expect(self.loc('[data-item="0"]')).to_be_visible()
         expect(self.loc('#bulk-label')).to_be_visible()
-        self.assertEqual(self.js("window.__CTW_LIVE_VERSION"),"2.1.0")
+        self.assertEqual(self.js("window.__CTW_LIVE_VERSION"),"2.2.0")
 
     def tearDown(self):
         self.assertEqual(self.errors,[])

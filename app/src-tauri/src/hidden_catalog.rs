@@ -4,17 +4,102 @@ use ctw_game::Item;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+/// Only numeric examples go into the UI. Do not expose addresses or arbitrary
+/// bytes from rejected rows in a warning or a troubleshooting report.
+pub(super) fn warning(scan: &ctw_game::InventoryRead) -> Option<String> {
+    if scan.skipped() == 0 {
+        return None;
+    }
+    let reasons = [
+        ("编号不符", scan.invalid_index),
+        ("名称不可识别", scan.invalid_name),
+        ("同名冲突", scan.duplicate_name),
+        ("数量不可读", scan.unreadable_quantity),
+    ]
+    .into_iter()
+    .filter(|(_, n)| *n != 0)
+    .map(|(why, n)| format!("{why} {n} 项"))
+    .collect::<Vec<_>>()
+    .join("、");
+    let examples = scan
+        .examples
+        .iter()
+        .map(|i| format!("#{i}"))
+        .collect::<Vec<_>>()
+        .join("、");
+    Some(format!(
+        "已读取 {} / {} 个资源槽，跳过 {} 项（{reasons}）。涉及编号 {examples}{}。跳过的物品不会被修改。加载模组或切换世界后请刷新。",
+        scan.items.len(), scan.table.count, scan.skipped(),
+        if scan.skipped() > scan.examples.len() { " 等" } else { "" }
+    ))
+}
+
+pub(super) fn snapshot<M: ctw_memory::MemorySource>(
+    game: &mut ctw_game::Game<'_, M>,
+    image: Option<&str>,
+    pid: u32,
+    table: (u32, u32, u32),
+    names: &HashMap<String, String>,
+    with_inventory: bool,
+) -> Result<Value, String> {
+    let scan = game.read_inventory(image)?;
+    let (begin, _, count) = table;
+    if scan.table.start != begin || scan.table.count != count {
+        return Err("读取期间本局资源目录发生变化，请刷新".into());
+    }
+    let mut rows = Vec::new();
+    let mut unreadable = 0;
+    for item in &scan.items {
+        if item.shop_qty <= 0 {
+            continue;
+        }
+        match game
+            .peek_bytes(item.slot + game.reads.shop - 4, 1)
+            .as_deref()
+        {
+            Some([0]) => {}
+            Some([1]) => continue,
+            _ => {
+                unreadable += 1;
+                continue;
+            }
+        }
+        let id = &item.name_en;
+        let name = names.get(&id.to_lowercase()).unwrap_or(id);
+        rows.push(json!({"index":item.index,"id":id,"name":name,"shop_count":item.shop_qty}));
+    }
+    let mut view = json!({
+        "ok":true,"total":count,"hidden_count":rows.len(),"pid":pid,"rows":rows,
+        "skipped":scan.skipped(),"inventory_warning":warning(&scan),"unknown_visibility":unreadable,
+        "note":"显示本局标记为隐藏且有每包数量的资源。标价不能证明商店当前有货。"
+    });
+    if with_inventory {
+        enrich(&mut view, Ok(scan.items), begin, game.reads.resource_size);
+    }
+    Ok(view)
+}
+
 /// Joins two independently refreshed views without publishing more slot data.
 /// Ignore stock changes, but invalidate the view on a replaced catalog.
 pub(super) fn catalog_token(pid: u32, items: &[Item]) -> Option<String> {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(pid.to_le_bytes());
-    h.update(items.first()?.slot.to_le_bytes());
-    for (i, item) in items.iter().enumerate() {
-        if item.index as usize != i || item.name_en.is_empty() {
+    let table = items.first()?.table;
+    h.update(table.start.to_le_bytes());
+    h.update(table.count.to_le_bytes());
+    h.update(table.stride.to_le_bytes());
+    let mut previous = -1;
+    for item in items {
+        if item.table != table
+            || item.index <= previous
+            || table.slot(item.index) != Some(item.slot)
+            || item.name_en.is_empty()
+        {
             return None;
         }
+        previous = item.index;
+        h.update(item.index.to_le_bytes());
         h.update(item.name_en.as_bytes());
         h.update([0u8]);
     }
@@ -30,7 +115,11 @@ pub(super) fn enrich(data: &mut Value, items: Result<Vec<Item>, String>, base: u
         }
     };
     if let Some(pid) = data["pid"].as_u64().and_then(|id| u32::try_from(id).ok()) {
-        if data["total"] == items.len() && items.first().is_some_and(|item| item.slot == base) {
+        if items.first().is_some_and(|item| {
+            item.table.start == base
+                && item.table.stride == stride
+                && data["total"] == item.table.count
+        }) {
             data["catalog_token"] = json!(catalog_token(pid, &items));
         }
     }
@@ -96,6 +185,11 @@ mod tests {
     use super::*;
     fn sample(i: i32, qty: i32) -> Item {
         Item {
+            table: ctw_game::ItemTable {
+                start: 100,
+                count: 9,
+                stride: 8,
+            },
             index: i,
             slot: 100 + 8 * i as u32,
             name_en: format!("item_{i}"),
@@ -127,7 +221,7 @@ mod tests {
         assert_eq!(catalog_token(42, &items).as_deref(), Some(token.as_str()));
         assert_ne!(catalog_token(43, &items).unwrap(), token);
         items[0].slot += 16;
-        assert_ne!(catalog_token(42, &items).unwrap(), token);
+        assert!(catalog_token(42, &items).is_none());
         items[0].slot -= 16;
         items[4].name_en = "other".into();
         assert_ne!(catalog_token(42, &items).unwrap(), token);

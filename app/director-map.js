@@ -1,7 +1,7 @@
 // A separate camera for the director. It never changes the map editor's selection or zoom.
-window.CTWDirectorMap=function({canvas,grid,terrain,mapPalette,mapViewport,onPick}) {
-  const stage=canvas.parentElement, panel=stage.closest('.director-map-panel');
-  const field=id=>panel.querySelector('#director-'+id);
+window.CTWDirectorMap=function({canvas,grid,terrain,mapPalette,mapViewport,onPick,prefix='director',overlay=null}) {
+  const stage=canvas.parentElement, panel=stage.closest('.director-map-panel,.wx-map,.cf-map');
+  const field=id=>panel.querySelector('#'+prefix+'-'+id);
   const {width:cols,height:rows}=grid, ctx=canvas.getContext('2d');
   const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
   const events=new AbortController();
@@ -82,7 +82,7 @@ window.CTWDirectorMap=function({canvas,grid,terrain,mapPalette,mapViewport,onPic
     if(cell[0]>=cols || cell[1]>=rows)return null;
     // A small-scale number may cover several cells. Only snap inside the
     // visible disc. At grid scale every square, even a neighbor, is selectable.
-    if(view.size<gridSize && moving<0) {
+    if(!overlay && view.size<gridSize && moving<0) {
       let best=radius(view.size), close=null;
       for(const point of points) {
         const d=Math.hypot(point[0]+.5-x,point[1]+.5-y)*view.size;
@@ -124,6 +124,7 @@ window.CTWDirectorMap=function({canvas,grid,terrain,mapPalette,mapViewport,onPic
       }
       ctx.strokeStyle='rgba(227,244,255,.28)';ctx.lineWidth=1;ctx.stroke();
     }
+    if(overlay){ctx.save();overlay(ctx,view);ctx.restore();}
     const cell=drag?.panned?null:hit(cursor), label=describe(cell);
     if(hover.textContent!==label)hover.title=hover.textContent=label;
     if(cell) {

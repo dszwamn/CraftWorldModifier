@@ -317,3 +317,33 @@ fn compare_current_catalog_with_disk() {
     assert_eq!(game["total"], result[..5].iter().sum::<usize>());
     assert!(result[3] > 0);
 }
+
+#[test]
+fn malformed_mod_does_not_hide_base_goods_or_admit_an_invalid_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let base = root.join("data");
+    let pack = root.join("mods/bad/data");
+    fs::create_dir_all(&base).unwrap();
+    fs::create_dir_all(&pack).unwrap();
+    let ok = "<root><resource name='库:木材.1' shop_count='3' shop_cost='2'/></root>";
+    let bad = "<root><resource name='wood' shop_count='NaN'/></root>";
+    fs::write(base.join("craft_resources.xml"), ok).unwrap();
+    fs::write(pack.join("craft_resources.xml"), bad).unwrap();
+    let view = catalog(root).unwrap();
+    assert_eq!(view["files"], 1);
+    assert_eq!(view["total"], 1);
+    assert_eq!(view["rows"][0]["id"], "库:木材.1");
+    assert_eq!(
+        view["skipped_files"][0],
+        "mods/bad/data/craft_resources.xml"
+    );
+    assert!(Source::load(
+        root,
+        PathBuf::from("mods/bad/data/craft_resources.xml"),
+        &mut 8192
+    )
+    .is_err());
+    fs::remove_file(base.join("craft_resources.xml")).unwrap();
+    assert!(catalog(root).is_err());
+}

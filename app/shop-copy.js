@@ -23,7 +23,7 @@
     const byKey=new Map(),files=new Map(),ids=new Map();
     for(const r of data.rows){
       if(!r||typeof r.file!=='string'||!r.file||typeof r.name!=='string'||typeof r.id!=='string'||
-        !/^[a-z0-9_.-]+$/i.test(r.id)||typeof r.no_shop!=='boolean'||!hash(r.file_revision)||
+        !/^[\p{L}\p{N}_.:-]+$/u.test(r.id)||typeof r.no_shop!=='boolean'||!hash(r.file_revision)||
         !number(r.index)||byKey.has(key(r))||!quote(r.before))fail();
       const f=files.get(r.file)||{hash:r.file_revision,total:0};
       if(f.hash!==r.file_revision||f.total!==r.index)fail();
@@ -297,7 +297,9 @@
         catalog=catalogFrom(data);
         for(const file of catalog.files.keys())el('file').add(new Option(file,file));
         el('search').value=query();
-        mark('独立 XML 副本 · 保留原文件及本局价格');
+        const skipped = Array.isArray(data.skipped_files) ? data.skipped_files : [];
+        mark(skipped.length ? '已跳过 '+skipped.length+' 份无法核对的文件 · '+skipped.slice(0,3).join('、') :
+          '独立 XML 副本 · 保留原文件及本局价格', !!skipped.length);
         render();
       }catch(e){if(current())mark(String(e?.message||e),true);}
       finally{busy=false;if(current())controls();}

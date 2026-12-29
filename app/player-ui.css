@@ -552,3 +552,76 @@ section.dialog.cm-dialog.entity-place-dialog[data-batch-layout]{
 .cm-dialog[data-encounter=true] #animal-receipt[data-status=ready]{border-color:var(--gold)}
 .cm-dialog[data-encounter=true] #animal-receipt[data-status=ready] .cm-summary{line-height:1.5}
 .cm-dialog[data-encounter=true] .cm-final [data-placement-note]{white-space:normal;line-height:1.4}
+
+/* The existing encounter, its attack range and explicit support placement. */
+.cm-dialog[data-sphinx] #cm-environment{font-weight:600;color:var(--gold)}
+.cm-dialog[data-sphinx] #cm-environment[data-phase=idle]{color:var(--ok,#79d5aa)}
+.cm-dialog[data-sphinx] #cm-rule{color:var(--sub)}
+.cm-dialog[data-sphinx] .cm-layout{min-height:0;height:clamp(510px,calc(96vh - 92px),785px)}
+.sp-box{display:grid;grid-template-columns:minmax(0,1fr) minmax(304px,40%);gap:14px;width:100%;min-height:0;overflow:auto}
+.sp-left,.sp-control{display:flex;flex-direction:column;min-width:0;gap:11px}
+.sp-left{padding:4px 0}
+.sp-heading,.sp-foot,.sp-row,.sp-inputs,.sp-key{display:flex;align-items:center;justify-content:space-between;gap:9px}
+.sp-box p,.sp-box small,.sp-heading span,.sp-key,.sp-inputs label{color:var(--sub);font-size:12px;line-height:1.6;margin:0}
+.sp-box b{font-size:13px;color:var(--text);font-weight:600}
+.sp-box strong{color:var(--gold);font:600 15px ui-monospace,monospace;margin-left:5px;white-space:nowrap}
+.sp-box small{display:block;margin-top:3px}
+.sp-field{position:relative;flex:1;min-height:190px;overflow:hidden;border-radius:8px;background:#101a21}
+#sp-map{width:100%;height:100%;position:absolute;inset:0;cursor:crosshair;display:block}
+#sp-map:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+#sp-hover{position:absolute;bottom:7px;left:7px;pointer-events:none;color:#fff;background:#10171de0;padding:2px 8px;border-radius:5px}
+.sp-key{justify-content:flex-start;gap:8px 18px;flex-wrap:wrap}
+.sp-key span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:#ffca76}
+.sp-key span:nth-child(2)::before{background:#96d7ff}
+.sp-key span:nth-child(3)::before{background:#ff917f}
+.sp-key span:last-child::before{background:#5cc898;border-radius:2px}
+.sp-control{border:1px solid var(--line);background:var(--field);padding:14px;border-radius:9px;overflow:auto;gap:0}
+.sp-row,.sp-reinforce{border-top:1px solid var(--line);margin-top:13px;padding-top:13px}
+.cm-dialog .sp-control button{white-space:nowrap;flex:none;margin:0}
+.sp-box[data-sleep=true] :is(.sp-foot,.sp-inputs){display:none}
+#sp-log{margin-top:15px;padding-top:12px;border-top:1px solid var(--line)}
+#sp-events{padding:0;margin:7px 0 0;list-style:none;font-size:12px}
+#sp-events li{line-height:1.7;color:var(--sub)}
+#sp-events li:first-child{color:var(--text)}
+#sp-events time{font-family:ui-monospace,monospace;margin-right:10px;color:var(--sub)}
+.sp-control{container-type:size;container-name:sp-controls}
+@container sp-controls (height < 504px){
+  #sp-log{padding-top:8px;margin-top:10px}
+  #sp-events{margin-top:4px}
+  #sp-events li:nth-child(n+2){display:none}
+}
+@container sp-controls (height < 459px){
+  .sp-box[data-sleep=false] #sp-log{display:none}
+}
+@container sp-controls (height < 395px){
+  #sp-log{display:none}
+}
+@container sp-controls (height < 399px){
+  .sp-box:not([data-sleep=true]) #sp-wake-row{display:none}
+}
+@container sp-controls (height < 390px){
+  .sp-reinforce{gap:6px}
+}
+.sp-control .btn{min-width:85px}
+.sp-reinforce{display:grid;gap:9px}
+.sp-inputs label{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.sp-inputs select{min-width:0;flex:1;width:0}
+.sp-inputs :is(select,input){height:34px;padding:5px 8px;background:var(--card,var(--bg));border:1px solid var(--line);border-radius:6px}
+.sp-inputs input{width:61px}
+.sp-box .sp-hint{color:var(--gold)}
+#sp-destination{font-variant-numeric:tabular-nums}
+@media(max-height:780px),(max-width:1100px){
+  .sp-box{gap:10px;grid-template-columns:minmax(0,1fr) minmax(282px,42%)}
+  .sp-control{padding:10px 12px}
+  .sp-row,.sp-reinforce{padding-top:8px;margin-top:8px}
+  .sp-left,.sp-reinforce{gap:6px}
+  .sp-key{column-gap:10px}
+  .sp-control .btn{min-width:73px;padding-inline:8px}
+  .sp-box small,.sp-box p{line-height:1.45}
+}
+@media(max-width:830px){
+  .sp-box{display:block}
+  .sp-control{container-type:normal}
+  .sp-left{margin-bottom:10px}
+  .sp-field{min-height:240px}
+}

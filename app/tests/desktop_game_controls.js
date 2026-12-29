@@ -26,7 +26,7 @@
   };
   async function run(){
     await wait(()=>window.CTWLive&&window.navigate,'app ready');
-    check(window.__CTW_LIVE_VERSION==='2.1.0','version');
+    check(window.__CTW_LIVE_VERSION==='2.2.0','version');
     await screen('basics');
     check(q('.side-tools > span')?.textContent==='版本 '+window.__CTW_LIVE_VERSION,'build label');
     await wait(()=>q('.basics-bottom [aria-label="锁定游戏时刻"]:enabled'),'clock');

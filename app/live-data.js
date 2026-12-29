@@ -73,7 +73,7 @@
     // them finish even while a write or an unrelated slow read is pending.
     // Keep mutations, stateful jobs and unknown commands in the ordered lane.
     const independentReads=new Set([
-      'get_vital_locks','item_icons','map_block_catalog','map_block_tiles','map_scenery','compare_map_materials','get_map_pins','get_map_favorite_blocks','map_find_resource','map_dwarf_markers',
+      'read_weather_control','stop_weather_control','get_vital_locks','item_icons','map_block_catalog','map_block_tiles','map_scenery','compare_map_materials','get_map_pins','get_map_favorite_blocks','map_find_resource','map_dwarf_markers',
       'get_structure_preview','scan_map_structures',
       'connection_status','read_time','read_basics','read_gold','get_xp_control_state',
       'get_timer_locks','get_gold_economy_state','get_operation_history','get_operation_history_state',
@@ -468,13 +468,21 @@
   const creatureKey = row => JSON.stringify([row.category, row.entry, row.object, row.id, row.creature_token]);
   const hasCreatureCell = row => Number.isInteger(row?.col) && Number.isInteger(row?.row);
   const creatureLocation = row => hasCreatureCell(row) ? row.col + ', ' + row.row : '未定位';
-  const canSelectCreature = row => row?.editable !== false && number(row?.hp) && row.hp > 0;
+  const canSelectCreature = row => row?.editable !== false && !row?.observation_only && number(row?.hp) && row.hp > 0;
+  function creatureRestriction(row){
+    if(canSelectCreature(row))return '';
+    if(!number(row?.hp)||row.hp<=0)return '生命值无效或个体已退场，请刷新名单。';
+    const id=row.species_id||row.id;
+    if(id==='scorpio_sphinx')return '仅独立放置且身份已核实的斯芬克斯可批量操作。请检查神庙底座或刷新名单。';
+    if(['altar_shaman','altar_shaman_mods'].includes(id))return '有祭坛或萨满身份未核实时仅可查看，请刷新名单。';
+    if(id==='big_plant')return '未能同时核实灌木的场景对象与生命值，请刷新名单。';
+    return '本局未确认位置、身份或生命值，仅可查看。';
+  }
   let focusedCreature = null, creatureTab = '', creatureBusy = false;
   function visibleCreatures() {
     const query = dwarfSearch.trim().toLowerCase();
     return (resources.creatures.value?.creatures || []).filter(row => row.category === categoryForTab()
-      && (!mapView.filter || (hasCreatureCell(row) && mapView.area &&
-        row.col>=mapView.area.left && row.col<=mapView.area.right && row.row>=mapView.area.top && row.row<=mapView.area.bottom))
+      && (!mapView.filter || mapSelection.contains(mapView.area,row))
       && [row.name,row.id,row.species_name,row.species_id,row.entry,row.serial,'#'+row.serial,creatureLocation(row)].join(' ').toLowerCase().includes(query));
   }
   function creatureRowsLive() {
@@ -490,10 +498,11 @@
       return list.map(row => {
         const active = creatureKey(row) === focusedCreature;
         const checked = creatureChecks.has(creatureKey(row));
+        const reason = creatureRestriction(row);
         return `<tr class="row ${active ? 'selected' : ''}" data-creature-entry="${escape(row.entry)}" tabindex="0" aria-selected="${active}">
-          <td><input type="checkbox" data-creature-entry-check="${escape(row.entry)}" ${canSelectCreature(row)?'':'disabled title="本局未确认位置、身份或生命值，仅可查看"'} ${checked ? 'checked' : ''} aria-label="选择${escape(row.species_name||row.name)}"></td>
+          <td><input type="checkbox" data-creature-entry-check="${escape(row.entry)}" ${reason?'disabled title="'+escape(reason)+'"':'' } ${checked ? 'checked' : ''} aria-label="选择${escape(row.species_name||row.name)}"></td>
           <td><div class="item-cell"><div><b>${escape(row.species_name||row.name)}</b><small>${escape(row.species_id||row.id)}</small></div></div></td>
-          <td>${fixed(row.hp)}</td><td>${escape(state.creatureTab)}</td>
+          <td>${fixed(row.hp)}</td><td>${escape(state.creatureTab)}${reason?' <small title="'+escape(reason)+'">仅查看</small>':''}</td>
           <td class="mono" title="条目 ${escape(row.entry)}">${creatureLocation(row)}</td></tr>`;
       }).join('');
     }
@@ -553,8 +562,9 @@
         <div class="detail-key"><span>生命值</span><b>${fixed(row.hp)}</b></div>
         <div class="detail-key"><span>地图格</span><b>${creatureLocation(row)}</b></div>
         ${row.serial ? '<div class="detail-key"><span>个体编号</span><b>#'+escape(row.serial)+'</b></div>':''}
+        ${!connection.read_only_build && isSphinx(row)?'<button type="button" class="btn soft" data-sphinx-manage>管理斯芬克斯</button>':''}
         ${hasCreatureCell(row)?'<button type="button" class="btn" data-locate-creature>'+icon('map')+' 地图定位</button>':''}
-        ${row.observation_only?'<p class="help">可在地图定位。此类生物暂不支持生命编辑。</p>':row.editable===false?'<p class="help">位置或生命值尚未确认，已从批量操作中排除。</p>':''}
+        ${!canSelectCreature(row)?'<p class="help">'+escape(creatureRestriction(row))+'</p>':''}
         <p class="help">仅处理当前列表中勾选的生物。筛选时自动移除不在结果中的勾选。</p>`;
     }
     const d = state.creatureTab === '矮人' && selected(selectedDwarf, dwarves(), dwarfKey);
@@ -699,6 +709,14 @@
     text('#item-range', source ? `${page.total ? page.start + 1 : 0}–${page.end} / ${page.total} 项` +
       (page.temporary ? ` · 临时 ${page.temporary} 项` : '') : resources.items.error ? '读取失败' : '等待读取');
     pager.title = source ? `每页 50 项 · 共 ${source.stocked} 项有库存 · ${source.slots} 个槽 · 到边界后继续滚动可翻页` : '';
+    const notice = document.getElementById('item-skipped');
+    if (notice) {
+      notice.hidden = !source?.skipped;
+      notice.textContent = source?.skipped ? '已跳过 ' + source.skipped + ' 项' : '';
+      notice.title = source?.inventory_warning || '';
+      notice.onclick = notice.hidden ? null : () => dialog('库存读取说明',
+        '<p class="help" id="item-skip-detail">' + escape(notice.title) + '</p>');
+    }
     text('#item-page-count', '/ ' + page.pages);
     const field = pager.querySelector('#item-page');
     if (itemPageReset || document.activeElement !== field) field.value = itemPage;
@@ -883,6 +901,7 @@
       }
       paintCreatureBulk();
       text('#dwarf-selected', categoryForTab() ? creatureChecks.size : dwarfChecks.size);
+      paintBagEntry();
       const all = document.querySelector('[data-creature-checkall]');
       const visible = [...document.querySelectorAll('[data-creature-check],[data-creature-entry-check]:enabled')];
       if (all) {
@@ -2927,7 +2946,7 @@
       const count=document.getElementById('shop-count');
       const priced=all.filter(r=>r.price && r.pack).length;
       count.dataset.priced=String(priced);
-      count.title=data?'有标价 '+priced+' 项 · 无标价 '+(all.length-priced)+' 项':'';
+      count.title=data?['有标价 '+priced+' 项 · 无标价 '+(all.length-priced)+' 项',data.inventory_warning].filter(Boolean).join(' · '):'';
       category.population=data;
     }
     category.value=shopView.category;
@@ -2955,7 +2974,7 @@
       body.stamp=JSON.stringify([shopView.query,shopView.category,shopView.page,entry.error]);
       body.population=data;
       shopView.id=rows[target]?.id || body.rowsOnPage[0]?.id || '';
-      text('#shop-count',data?`匹配 ${rows.length} / ${all.length} 项`:connection.connected?'等待读取':'未连接游戏');
+      text('#shop-count',data?`匹配 ${rows.length} / ${all.length} 项`+(data.inventory_warning?' · 已跳过异常资源':''):connection.connected?'等待读取':'未连接游戏');
       const controls=document.getElementById('shop-pages');
       const nav=pages>1?`<button class="textbtn" data-shop-page="-1" ${first?'':'disabled'}>上一页</button>
         ${shopView.page+1} / ${pages}<button class="textbtn" data-shop-page="1" ${shopView.page+1>=pages?'disabled':''}>下一页</button>`:'';
@@ -3670,6 +3689,9 @@
     const options='<option value="">全部来源</option>'+recipePanel.files.map(f=>`<option value="${escape(f)}">${escape(f)}</option>`).join('');
     if (file.rendered!==options) {file.innerHTML=options; file.rendered=options;}
     file.value=recipePanel.file;
+    const omitted=Array.isArray(data.skipped_files)?data.skipped_files:[];
+    file.title=omitted.length?'已跳过无法读取的文件\n'+omitted.slice(0,8).join('\n'):'';
+    file.options[0].textContent=omitted.length?'可用来源 · 跳过 '+omitted.length+' 份':'全部来源';
     for (const [id,k] of [['recipe-filter','query'],['material-filter','material']]) {
       const input=document.getElementById(id);
       if (input!==document.activeElement) input.value=recipePanel[k];
@@ -9874,6 +9896,55 @@
     openPinPanel();
   },true);
 
+  const mapSelection=window.CTWMapSelection;
+  let pickMode='new';
+  const picks=[];
+  function paintSelection(){
+    const bar=document.getElementById('mw-selection');
+    if(!bar)return;
+    bar.hidden=state.mapTool!=='select';
+    if(bar.hidden)return;
+    const drag=mapView.drag;
+    const n=mapSelection.size(drag?.draft!==undefined?drag.draft:mapView.area);
+    const operation=drag?.operation||pickMode;
+    for(const b of bar.querySelectorAll('[data-pick-mode]')){
+      b.setAttribute('aria-pressed',String(b.dataset.pickMode===operation));
+      b.disabled=mapBatchBusy||!!drag;
+    }
+    bar.querySelector('[data-pick-back]').disabled=mapBatchBusy||!!drag||!picks.length;
+    text('#mw-pick-count',n?'已选 '+n+' 格':'未选择');
+  }
+  function useSelection(area,cell,room){
+    mapView.area=area;
+    mapView.room=room||null;
+    mapView.filter=false;
+    state.mapCell=mapSelection.contains(area,cell)?{col:cell.col,row:cell.row}:mapSelection.first(area);
+    paintMap();drawMap();
+  }
+  const pickOperation=e=>e.altKey?'subtract':e.shiftKey?'add':pickMode;
+  function finishPick(drag,end){
+    if(!end||drag.before!==mapView.area||drag.world!==mapView.world_session||!mapActive()||mapBatchBusy)return;
+    const area=mapSelection.combine(drag.before,mapSelection.rect(drag.start,end),drag.operation);
+    if(mapSelection.key(area)!==mapSelection.key(drag.before)){
+      picks.push({area:drag.before,cell:state.mapCell,room:mapView.room});
+      if(picks.length>32)picks.shift();
+    }
+    if(mapWriteEnabled&&!frontEditor.busy()&&(drag.moved||drag.operation!=='new'))mapToolPane('area');
+    useSelection(area,end,null);
+  }
+  window.addEventListener('click',e=>{
+    const b=e.target.closest('[data-pick-mode],[data-pick-back]');
+    if(!b||!mapActive())return;
+    e.preventDefault();e.stopImmediatePropagation();
+    if(mapBatchBusy||mapView.drag||b.disabled)return;
+    if(b.dataset.pickMode){
+      pickMode=b.dataset.pickMode;
+      paintSelection();
+    }else if(picks.length){
+      const prior=picks.pop();
+      useSelection(prior.area,prior.cell,prior.room);
+    }
+  },true);
   const mapView = {
     layer: 'both', texture:true, objects:true, pane:'locate', workers: true, area: null, signature: '', drag: null,
     fogPreference:true,
@@ -9901,6 +9972,7 @@
       && cell.col >= 0 && cell.col < data.width && cell.row >= 0 && cell.row < data.height;
   }
   function clearMapState() {
+    picks.length=0;pickMode='new';
     areaEditor.reset();frontEditor.reset();
     mapPalette.reset();mapViewport.reset();
     mapView.pane='locate';mapView.layer='both';state.mapTool='hand';
@@ -9920,6 +9992,7 @@
   function selectMapCells(start, end = start, center = false, room = null) {
     const data = resources.map.value;
     if (!validCell(data, start) || !validCell(data, end)) return;
+    picks.length=0;
     mapView.room = room;
     state.mapCell = {col: end.col, row: end.row};
     mapView.area = {
@@ -9943,11 +10016,15 @@
     if (event.button !== 0 && !right) return;
     const start = mapPoint(event,canvas);
     if (!start && state.mapTool !== 'hand' && !right) return;
+    if(!right&&state.mapTool==='select'&&mapBatchBusy)return;
     if (right) event.preventDefault();
     canvas.skipClick=false;
     canvas.setPointerCapture(event.pointerId);
     mapView.drag = {canvas, right, id:event.pointerId, start, x:event.clientX, y:event.clientY,
       panX:state.panX || 0, panY:state.panY || 0, tool:right?'hand':state.mapTool};
+    if(mapView.drag.tool==='select')Object.assign(mapView.drag,{
+      before:mapView.area,world:mapView.world_session,operation:pickOperation(event)
+    });
   }, true);
   window.addEventListener('pointermove', event => {
     const drag = mapView.drag;
@@ -9958,7 +10035,13 @@
     if (drag.tool==='hand'||drag.tool==='brush') {
       if(drag.right)drag.canvas.style.cursor='grabbing';
       mapViewport.pan(drag,dx,dy);
-    } else selectMapCells(drag.start, mapPoint(event,drag.canvas,true));
+    } else if(drag.tool==='select'){
+      const end=mapPoint(event,drag.canvas,true);
+      if(!end||drag.end?.col===end.col&&drag.end?.row===end.row)return;
+      drag.end=end;
+      drag.draft=mapSelection.combine(drag.before,mapSelection.rect(drag.start,end),drag.operation);
+      paintSelection();if(mapView.pane==='area')areaEditor.paint();drawMap();
+    }
   }, true);
   window.addEventListener('pointerup', event => {
     const drag = mapView.drag;
@@ -9970,9 +10053,10 @@
       if(!drag.moved && state.mapTool==='select')mapViewport.sampleAt(event,drag.canvas);
       return;
     }
-    if(drag.moved&&drag.tool==='select'){
-      if(mapWriteEnabled&&!mapBatchBusy&&!frontEditor.busy())mapToolPane('area');
-      selectMapCells(drag.start,mapPoint(event,drag.canvas,true));
+    if(drag.tool==='select'){
+      drag.canvas.skipClick=true;
+      finishPick(drag,mapPoint(event,drag.canvas,true)||drag.start);
+      return;
     }
     drag.canvas.skipClick = !!drag.moved;
   }, true);
@@ -9981,6 +10065,9 @@
     if(!drag || (e.pointerId!==undefined && drag.id!==e.pointerId))return;
     if(drag.right)drag.canvas.style.cursor=state.mapTool==='hand'?'grab':'crosshair';
     mapView.drag=null;
+    if(drag.tool==='select'){
+      drag.canvas.skipClick=true;paintMap();drawMap();
+    }
   }
   for(const type of ['pointercancel','lostpointercapture'])window.addEventListener(type,cancelMapDrag,true);
   window.addEventListener('blur',cancelMapDrag);
@@ -10244,8 +10331,7 @@
   function inMapArea(row) {
     if (!mapView.filter) return true;
     const area = mapView.area, marker = mapView.markers?.find(d => d.address === row.address);
-    return area && marker && marker.col >= area.left && marker.col <= area.right
-      && marker.row >= area.top && marker.row <= area.bottom;
+    return mapSelection.contains(area,marker);
   }
   async function creatureMapAction(locate) {
     const version=epoch,tab=state.creatureTab,source=resources.creatures.value;
@@ -10328,6 +10414,7 @@
       state.mapTool=key.mapTool;paintMap();return;
     }
     if ('mapReset' in key) {
+      picks.length=0;pickMode='new';
       mapView.filter = false;
       state.mapCell = mapView.area = mapView.room = null;
       paintMap(); drawMap();
@@ -10365,6 +10452,7 @@
       tool.classList.toggle('active',tool.dataset.mapTool === state.mapTool);
     }
     canvas.style.cursor = mapView.drag?.right&&mapView.drag.moved?'grabbing':state.mapTool === 'hand' ? 'grab' : 'crosshair';
+    paintSelection();
     canvas.setAttribute('aria-label',state.mapTool==='select'?'世界地图，左键框选，右键拖动平移，滚轮缩放':'世界地图，单击选格，右键取样，方向键微调选格');
     document.getElementById('map-layer').value = mapView.layer;
     document.getElementById('map-workers').checked = mapView.workers;
@@ -10380,7 +10468,7 @@
     text('[data-map-pins]', pinGroup?.rows ? '标记 ' + pinGroup.rows.length : '地图标记');
     const notice = resources.map.error || '等待读取地图';
     text('#map-mode-label', !data ? notice : (mapWriteEnabled ? '编辑开启' : '只读') +
-      (state.mapTool==='brush'?' · 连放 '+mapPalette.label(frontEditor.choice()):state.mapTool==='hand'?' · 拖动平移':' · 左键框选 · 右键平移'));
+      (state.mapTool==='brush'?' · 连放 '+mapPalette.label(frontEditor.choice()):state.mapTool==='hand'?' · 拖动平移':' · Shift 追加 · Alt 减选 · 右键平移'));
     text('.page-heading p', !data ? notice : `${data.width} × ${data.height} · ${data.cells} 格 · 已探索 ${data.exploration}%`);
     const area = mapView.area, cell = state.mapCell;
     if(mapWriteEnabled){frontEditor.paint();if(mapView.pane==='area')areaEditor.paint();}
@@ -10391,9 +10479,9 @@
     }
     const index = cell.row * data.width + cell.col;
     const label=id=>id===65535?'空':[mapPalette.name(id)||mapNames.title(id,index),'#'+id].filter(Boolean).join(' ');
-    const count=(area.right-area.left+1)*(area.bottom-area.top+1);
+    const count=mapSelection.size(area);
     text('#coordinate-text',`坐标 ${cell.col}, ${cell.row} · 前景 ${label(data.front[index])} · 内层 ${label(data.w2[index])}`);
-    const coords=count===1?cell.col+', '+cell.row+' · 1 格':area.left+', '+area.top+' → '+area.right+', '+area.bottom+' · '+count+' 格';
+    const coords=area.runs?'多选 · '+count+' 格':count===1?cell.col+', '+cell.row+' · 1 格':area.left+', '+area.top+' → '+area.right+', '+area.bottom+' · '+count+' 格';
     const chip=(key,id)=>{
       const layer=key==='前景'?'front':'inner',editable=mapWriteEnabled&&count===1;
       const attrs=editable?`data-map-front-layer="${layer}" aria-pressed="${layer===frontEditor.layer()}"`:
@@ -10404,7 +10492,9 @@
     const details=document.getElementById('map-selection-details');
     setHtml(details,`<div class="mw-meta"><b>${coords}</b><span>水位 ${data.water[index]&31} · ${data.explored[index]?'已探索':'未探索'}</span></div>
       ${mapView.room?`<p data-room-overlay>${escape(mapView.room.siteName||roomMode(mapView.room))} ${mapView.room.occupied_cells} 格 · 仅作标记</p>`:''}
-      <div class="mw-layer-row">${chip('前景',data.front[index])}${chip('内层',data.w2[index])}</div>`);
+      <div class="mw-layer-row">${chip('前景',data.front[index])}${chip('内层',data.w2[index])}</div>
+      <button type="button" class="mo-entry" data-map-items hidden>${icon('layers')}<strong>本格物件</strong><span>查看物件</span></button>`);
+    mapItems.paint();
     mapPalette.swatches(details);
   }
 
@@ -10660,13 +10750,19 @@
           throw new Error('宠物或宠物屋数据不完整，请刷新');
       }
       if (key==='items' && (!Array.isArray(result.items) ||
-          !Number.isInteger(result.slots) || result.slots<1 ||
+          !Number.isInteger(result.slots) || result.slots<1 || result.slots>10000 ||
           !Number.isInteger(result.stocked) || result.stocked<0 || result.stocked>result.slots ||
-          result.items.some(i=>!i?.slot || !i.name_en || !Number.isInteger(i.qty) || i.qty<0) ||
+          result.items.some(i=>!i?.slot || typeof i.name_en!=='string' || !i.name_en.trim() || !Number.isInteger(i.qty) || i.qty<0) ||
           new Set(result.items.map(i=>i.slot)).size!==result.items.length ||
-          (result.items.length===result.slots && result.items.filter(i=>i.qty>0).length!==result.stocked) ||
-          (result.items.length!==result.slots &&
-            (result.items.length!==result.stocked || result.items.some(i=>i.qty<1)))) )
+          result.items.filter(i=>i.qty>0).length!==result.stocked ||
+          (result.skipped!==undefined ?
+            (!Number.isInteger(result.skipped) || result.skipped<0 || !result.items.length ||
+             result.items.length+result.skipped!==result.slots ||
+             (result.skipped>0 && (typeof result.inventory_warning!=='string' || !result.inventory_warning.trim())) ||
+             result.items.some(i=>!Number.isInteger(i.index) || i.index<0 || i.index>=result.slots) ||
+             new Set(result.items.map(i=>i.index)).size!==result.items.length ||
+             new Set(result.items.map(i=>i.name_en.toLowerCase())).size!==result.items.length) :
+            (result.items.length!==result.slots && result.items.length!==result.stocked))) )
         throw new Error('库存读数不完整，请刷新');
       if (key==='portals' && portalDurationState?.error && force && !portalDurationState.writing)
         portalDurationState=null;
@@ -10721,6 +10817,8 @@
   }
   function refreshActive(force = false) {
     return checkConnection(force).then(status => {
+      if(state.page==='creatures'&&state.v2View==='forge')forgePanel.update(force);
+      if(state.page==='world'&&state.v2View==='weather')weatherPanel.update(force);
       if (!status?.connected||status.issue==='world_pending') return Promise.all([load('history',force),load('saves',force),techPage() && load('techFiles',force),recipeActive() && load('recipes',force),quickActive() && load('quick',force),goldPage() && load('goldRule',force)]);
       const jobs = [];
       jobs.push(load('history', force));
@@ -12334,6 +12432,7 @@
       button.disabled=viewOnly || !ready || (button.dataset.v2==='backpack-all' && resources.dwarves.value?.skipped>0);
     }
     box.disabled=viewOnly || !ready;
+    paintBagEntry();
     const value=cache.draft ?? String(cache.value?.capacity ?? '');
     if (box.value!==value) box.value=value;
     const readout=document.getElementById('pack-readout');
@@ -12365,6 +12464,39 @@
   window.addEventListener('input', event=>{
     if (event.target.id==='backpack-cap' && !event.target.disabled && !connection.read_only_build)
       backpackPanelCache.draft=event.target.value;
+  },true);
+
+  let bagSubmitting=false;
+  function paintBagEntry(){
+    for(const b of document.querySelectorAll('[data-bag-open]')){
+      const roster=b.dataset.bagOpen==='roster';
+      b.hidden=roster&&(state.creatureTab!=='矮人'||!!state.v2View)||!!connection.read_only_build;
+      const supported=connection.build===27594712;
+      b.disabled=bagSubmitting||!supported||!vitalSource()||!connection.connected;
+      b.title=!supported?'一键回仓仅支持 Steam 27594712':
+        roster?'将已勾选或全体矮人的背包物品交回仓库':'查看当前矮人或全体可回仓物品';
+    }
+  }
+  window.addEventListener('click',event=>{
+    const b=event.target.closest('[data-bag-open]');
+    if(!b||b.disabled||b.hidden||bagSubmitting||state.page!=='creatures')return;
+    event.preventDefault();event.stopImmediatePropagation();
+    const owner=vitalSource(),version=epoch;
+    if(!owner||connection.read_only_build||connection.build!==27594712)return toast('请先刷新当前存档的居民名单。');
+    const roster=b.dataset.bagOpen==='roster';
+    const focus=roster?selected(selectedDwarf,dwarves(),dwarfKey):packOwner();
+    const chosen=dwarves().filter(d=>dwarfChecks.has(dwarfKey(d)));
+    const current=()=>state.page==='creatures'&&sameVitals(owner,version)&&!connection.read_only_build&&connection.build===27594712;
+    window.CTWBagWarehouse.open({dialog,owner,selected:chosen,focus,roster,invoke,current,escape,picture:itemPicture,
+      notify:message=>toast(escape(message)),
+      markBusy:yes=>{bagSubmitting=yes;paintBagEntry();},
+      refresh:async()=>{
+        const who=backpackPanelCache.owner;
+        resetBackpackPanel(who);
+        await Promise.all([load('dwarves',true),refreshStock()]);
+        if(current())paintBackpackPanel();
+      }
+    });
   },true);
 
   function backpackPanelTarget() {
@@ -12783,7 +12915,7 @@
   const stockTotals=['total','applied','changed_values','added','increased','decreased','cleared','unchanged','skipped'];
   function validWhole(r,ctx,quantity,preview) {
     if (!stockReply(r,ctx) || r.quantity!==quantity || !/^[a-f0-9]{64}$/.test(r.snapshot||'') ||
-        stockTotals.some(k=>!Number.isInteger(r[k]) || r[k]<0 || r[k]>4096) ||
+        stockTotals.some(k=>!Number.isInteger(r[k]) || r[k]<0 || r[k]>10000) ||
         !r.applied || r.total!==r.applied+r.skipped ||
         r.changed_values!==r.added+r.increased+r.decreased+r.cleared ||
         r.changed_values+r.unchanged!==r.applied || r.changed!==r.changed_values ||
@@ -12881,7 +13013,7 @@
   const sceneGallery=window.CTWSceneGallery?.(mapPalette);
   const mapViewport=window.CTWMapViewport({
     state,view:mapView,data:()=>resources.map.value,active:mapActive,blocks:mapPalette,
-    readScenery:()=>invoke('map_scenery',{}),
+    readScenery:()=>invoke('map_scenery',{}),onSceneDraw:()=>mapItems.paint(),
     select:selectMapCells,sample:id=>{if(!areaEditor.sample(id))frontEditor.pick(id);},paintRoom:drawRoomLayers,pins:()=>pinGroup?.rows,
     edit:()=>mapWriteEnabled
   });
@@ -12921,6 +13053,31 @@
     },
     redraw:()=>{if(mapActive()){paintMap();drawMap();}}
   });
+  const mapItems=window.CTWMapItems({
+    read:()=>({map:resources.map.value,area:mapView.area}),
+    hits:a=>mapViewport.objectsIn(a,mapSelection),selection:mapSelection,
+    active:()=>mapActive()&&currentObjectBuild()&&!!currentMapSession()&&sameObjectWorld(resources.map.value,mapView),
+    current:()=>connection.connected&&resources.map.value?.pid===connection.pid&&
+      (!connection.world_session||connection.world_session===mapView.world_session),
+    sameWorld:sameObjectWorld,writeReady:()=>mapWriteEnabled&&objectWritable(),
+    busy:()=>mapBatchBusy||mapToggleBusy||entityUI.pending||frontEditor.busy(),
+    bind:value=>{mapBatchBusy=value;paintMapEdit();mapItems.paint()},
+    scanRows:entitySnapshot,validSerial:objectSerial,invoke,dialog,escape,toast,
+    refresh:async previous=>{
+      if(!sameObjectWorld(mapView,previous))return;
+      resources.entities.value=null;
+      mapViewport.refreshObjects();
+      const next=await load('map',true);
+      if(!sameObjectWorld(next,previous))throw Error('本局发生变化');
+      if(mapActive()){paintMap();drawMap();}
+    }
+  });
+  window.addEventListener('click',event=>{
+    if(!event.target.closest?.('[data-map-items]'))return;
+    event.preventDefault();event.stopImmediatePropagation();
+    mapItems.open();
+  },true);
+
   function mapToolPane(tab) {
     if(tab!=='area')frontEditor.closePicker();
     if(!['tile','locate','area'].includes(tab)||!mapWriteEnabled)tab='locate';
@@ -12959,6 +13116,7 @@
     const aside=document.querySelector('.map-inspector'),toggle=document.querySelector('[data-map-write-toggle]');
     if(!aside||!toggle)return;
     const pending=frontEditor.busy()||mapBatchBusy||mapToggleBusy;
+    mapItems.paint();
     toggle.classList.toggle('on',mapWriteEnabled);
     toggle.setAttribute('aria-checked',String(mapWriteEnabled));
     toggle.disabled=!resources.map.value||!currentMapSession()||pending||!objectWritable();
@@ -13155,7 +13313,7 @@
     scope.value=type||managed?'all':'area';
     input.value=modern?'':type;
     const active=t=>version===epoch&&pid===connection.pid&&t===serial&&host.isConnected&&modern===currentObjectBuild();
-    const inScope=o=>scope.value==='all'||(area && o.col>=area.left && o.col<=area.right && o.row>=area.top && o.row<=area.bottom);
+    const inScope=o=>scope.value==='all'||mapSelection.contains(area,o);
     const checked=new Set();
     let snapshot=null,review=null,confirming=null,copyMap=null;
     const groupName=id=>modern?kinds.get(id)?.name||id:oldObjectNames.get(id);
@@ -13165,7 +13323,7 @@
     const controls=host.querySelector('.object-plan'),message=host.querySelector('[data-object-result]');
     const find=k=>host.querySelector('[data-object-'+k+']');
     const destination=()=>find('action').value==='copy';
-    const scopeArea=()=>scope.value==='area'?area:{left:0,top:0,right:snapshot.width-1,bottom:snapshot.height-1};
+    const scopeArea=()=>scope.value==='area'?mapSelection.box(area):{left:0,top:0,right:snapshot.width-1,bottom:snapshot.height-1};
     const position=o=>`${o.col}, ${o.row}`;
     const label=o=>position(o)+(objectSerial(o.serial)?' · #'+o.serial:'');
     const sameInstance=(a,b)=>a.address.toLowerCase()===b.address.toLowerCase()&&a.id===b.id&&
@@ -13298,6 +13456,7 @@
       const current=()=>active(ticket)&&sameObjectWorld(snapshot,mapView);
       try{
         if (!current()) throw Error('地图已变化，请刷新对象列表');
+        if(targets.some(t=>!inScope(t)))throw Error('选中对象超出当前范围，请重新选择。');
         if(explicit&&explicit.length!==targets.length)throw Error('请为每个复制对象选择有效落点');
         if (copy && !validCell(snapshot,{col:operation.left,row:operation.top})) throw Error('请输入有效的复制起点坐标');
         const r=mode==='preview'?await invoke('preview_object_selection',
@@ -13474,7 +13633,12 @@
     };
     function rowActions(index){
       const o=rows[index];
-      if(!modern||!mapWriteEnabled||!recognized(o.id))return '';
+      if(!modern)return '';
+      // These objects have a dedicated confirmation on the canvas, even
+      // when they have no entry in the bulk placement/copy catalog.
+      if(o.map_single===true&&o.map_removable===true)
+        return '<span class="om-protected">点坐标后在地图上单独核对</span>';
+      if(!mapWriteEnabled||!recognized(o.id))return '';
       const reason=!objectSerial(o.serial)||o.registered!==true||o.item_id!==o.id?'登记未确认':
         o.removable!==true?'删除受保护':!canUse(o,false)?'未开放删除':'';
       const button=(kind,name)=>'<button type="button" class="textbtn" data-object-one="'+index+'" data-object-'+kind+'-one '+(waiting?'disabled':'')+'>'+name+'</button>';
@@ -13506,7 +13670,8 @@
       manager?.show(Array.from(groups.values()).flat());
       updatePlan(true);
       const selected=scope.value==='area';
-      const bounds=selected && area ? (area.right-area.left+1)+' × '+(area.bottom-area.top+1)+' 格' : selected?'未选择范围':'全图';
+      const bounds=selected&&area?.runs?'多选 · '+mapSelection.size(area)+' 格':
+        selected && area ? (area.right-area.left+1)+' × '+(area.bottom-area.top+1)+' 格' : selected?'未选择范围':'全图';
       status.textContent=bounds+' · '+groups.size+' 类 · '+n+' 个锚点'+
         (modern&&snapshot&&!catalog?' · 目录未确认，仅可定位和核对，请刷新':'');
       if (selected && !area) {
@@ -13575,7 +13740,9 @@
           const now=rows.find(o=>sameInstance(o,focus));
           if (!now || !inScope(now)) throw new Error('对象已变化或离开选区，请重新读取');
           host.closest('.dialog-overlay').remove();
-          navigate('map');state.mapZoom=200;selectMapCells(now,now,true);return;
+          navigate('map');
+          if(now.map_single===true)mapToolPane('tile');
+          state.mapZoom=200;selectMapCells(now,now,true);return;
         }
         loaded=true;paintObjects();
       } catch(error) {
@@ -14414,7 +14581,8 @@
       localData()?'仅在 Mod 库存中补列零库存项。有货物品已在列表中，未确认的物品不能勾选。':connection.read_only_build?'隐藏资源也可能已有库存。标价按整包计，不能据此判断商店是否有货。':
       '此处仅记录资源可见性，不会改变库存或解锁科技。');
     text('#hidden-mode',stateText);
-    text('#hidden-note',help);
+    const visibilityWarning=data?.unknown_visibility>0?'有 '+data.unknown_visibility+' 项可见性未确认。':'';
+    text('#hidden-note',[help,data?.inventory_warning,visibilityWarning].filter(Boolean).join(' '));
     const stats=data?.tech_state_histogram;
     text('#hidden-tech',!ready?'—':data.tech_error || (stats && Number.isInteger(data.tech_count) &&
       [0,1,2].every(k=>Number.isInteger(stats[k])) && stats[2]===data.tech_done &&
@@ -14548,6 +14716,7 @@
   },true);
 
   // An explicit preflight is always required, including a single click on the map.
+  const isSphinx=row=>!!row&&(row.species_id||row.id)==='scorpio_sphinx'&&hasCreatureCell(row)&&Number.isSafeInteger(row.serial)&&row.serial>0;
   let animalSubmitting=false;
   function showCreatureSpawnAction(spawn){
     if(!spawn)return;
@@ -14579,6 +14748,13 @@
       const terrain=await invoke('get_ground_animal_map',owner);
       if(!current())return;
       if(!same()||!samePetWorld(source,terrain))throw Error(terrain?.error||'本局已切换，请刷新后重新选点');
+      if(resume?.sphinxTarget){
+        const target=resume.sphinxTarget,actual=terrain.catalog?.find(c=>c.id==='scorpio_sphinx')?.sphinx;
+        if(resume.pid!==owner.pid||resume.id!==owner.world_session||actual?.serial!==target.serial||
+          actual.col!==target.col||actual.row!==target.row)throw Error('未能确认原来的斯芬克斯，请刷新生物名单。');
+        resume={pid:owner.pid,id:owner.world_session,width:terrain.width,height:terrain.height,
+          idSelected:'scorpio_sphinx',ready:true,group:'boss',term:'',mode:'one'};
+      }
       loading.outerHTML=window.CTWCreaturePicker.form();
       window.CTWCreaturePicker.mount({dialog:panel,owner,map:terrain,resume,invoke,current:same,notify:text=>toast(escape(text)),
         onDedicated:({type,key})=>{
@@ -14624,6 +14800,11 @@
     if (scope.textContent.trim() !== caption) scope.innerHTML = icon('map') + ' ' + caption;
     const care = document.querySelector('.creature-batch');
     if (care) care.hidden = !isDwarf || !!connection.read_only_build;
+    const take=bar.closest('.panel')?.querySelector('[data-forge-selected]');
+    if(take){
+      take.hidden=isDwarf||!categoryForTab()||connection.build!==27594712;
+      take.disabled=creatureBusy||!worldControlsWritable()||!creatureChecks.size;
+    }
     const action = document.querySelector('[data-v2="creature-operations"]');
     if (action) {
       action.hidden=isDwarf||!!connection.read_only_build;
@@ -14643,6 +14824,13 @@
   }
   window.addEventListener('click', event => {
     if (!isCreaturePage() || !categoryForTab()) return;
+    if (event.target.closest('[data-sphinx-manage]')) {
+      event.preventDefault();event.stopImmediatePropagation();
+      const row=visibleCreatures().find(item=>creatureKey(item)===focusedCreature);
+      const source=resources.creatures.value;
+      if(!isSphinx(row)||!source?.world_session)return toast('请刷新生物名单。');
+      return openAnimalPicker({pid:source.pid,id:source.world_session,sphinxTarget:{serial:row.serial,col:row.col,row:row.row}});
+    }
     if (event.target.closest('[data-locate-creature]')) {
       event.preventDefault();event.stopImmediatePropagation();
       return creatureMapAction(true);
@@ -14668,6 +14856,14 @@
       paintLists();
       return;
     }
+    if(event.target.closest('[data-forge-selected]')){
+      event.preventDefault();event.stopImmediatePropagation();
+      if(!categoryForTab()||creatureBusy||!worldControlsWritable()||connection.build!==27594712)return;
+      const selection=selectedCreatures(), snap=resources.creatures.value;
+      if(!selection.length||!snap||!snap.world_session)return toast('请刷新并勾选本局生物。');
+      forgePanel.take(snap,selection);
+      navigate('creatures','forge');return;
+    }
     if (!event.target.closest('[data-v2="creature-operations"]')) return;
     event.preventDefault(); event.stopImmediatePropagation();
     const rows = selectedCreatures(), version = epoch, tab = state.creatureTab;
@@ -14683,8 +14879,11 @@
       return;
     }
     const openedSelection = rows.map(creatureKey);
+    const special=rows.filter(row=>['altar_shaman','altar_shaman_mods','big_plant','scorpio_sphinx'].includes(row.species_id||row.id));
     dialog('确认生物批量操作', '<p>将以下 ' + rows.length + ' 个' + escape(tab)
-      + '的生命值设为 0，此操作无法撤销。</p><div style="max-height:38vh;overflow:auto">'
+       + '的生命值设为 0，此操作无法撤销。</p>'
+      + (special.length?'<p class="help">包含 '+special.length+' 个特殊生物，归零可能触发死亡、掉落或场景变化。请核对下方名称和坐标。</p>':'')
+      + '<div style="max-height:38vh;overflow:auto">'
       + rows.map(item => '<div class="detail-key"><span>' + escape(item.species_name||item.name) + ' · '
         + escape(hasCreatureCell(item) ? '地图格 '+creatureLocation(item)+' #'+item.serial : item.entry) + '</span><b>' + fixed(item.hp) + ' → 0</b></div>').join('')
       + '</div><div class="input-line" style="margin-top:16px">' + btn('取消', 'close-dialog')
@@ -14971,6 +15170,10 @@ window.addEventListener('click', event => {
       if (mapCanvasHit.skipClick) { mapCanvasHit.skipClick = false; return; }
       const cell = mapPoint(event,mapCanvasHit);
       if(cell){
+        if(state.mapTool==='select'){
+          finishPick({start:cell,operation:pickOperation(event),before:mapView.area,world:mapView.world_session},cell);
+          return;
+        }
         selectMapCells(cell);
         if(state.mapTool==='brush'&&mapWriteEnabled)frontEditor.place();
       }
@@ -16112,6 +16315,16 @@ window.addEventListener('click', event => {
   state.history = [];
   state.redo = [];
   state.itemCategory = '全部';
+  const forgePanel=window.CTWCreatureForge({invoke,dialog,icon,escape,toast,mapPalette,mapViewport,
+    connection:()=>connection,writable:()=>worldControlsWritable()&&connection.build===27594712,
+    refresh:()=>checkConnection(true),afterChange:()=>{
+      if(resources.creatures)resources.creatures.time=0;
+      if(isCreaturePage()&&categoryForTab())load('creatures',true);
+      load('history',true);
+    },openPage:()=>navigate('creatures','forge')});
+  const weatherPanel=window.CTWWeather({invoke,dialog,escape,icon,mapPalette,mapViewport,
+    connection:()=>connection,writable:()=>worldControlsWritable()&&connection.build===27594712,
+    refresh:()=>checkConnection(true),history:()=>load('history',true)});
   const designRender = render;
   render = function () {
     const notice=document.getElementById('shell-error');
@@ -16121,7 +16334,11 @@ window.addEventListener('click', event => {
     if ((state.page !== 'saves' || state.v2View) && snapshotCache.key) resetSnapshots();
     loadedPlan=null;
     resetScene();
+    forgePanel.leave();
+    weatherPanel.leave();
     designRender();
+    weatherPanel.mount(document.getElementById('weather-control'));
+    forgePanel.mount(document.getElementById('creature-forge'));
     paint();
     if (!techPage()){
       techBoard.release();
@@ -16130,7 +16347,7 @@ window.addEventListener('click', event => {
     refreshActive();
   };
   window.render = render;
-  window.__CTW_LIVE_VERSION = '2.1.0';
+  window.__CTW_LIVE_VERSION = '2.2.0';
   // 提供显式刷新入口，诊断和回归验证均不需要修改 DOM 或调用游戏写入。
   window.CTWLive = Object.freeze({
     refresh: () => refreshActive(true),

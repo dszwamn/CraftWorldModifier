@@ -11,6 +11,11 @@ fn items() -> Vec<Item> {
     .into_iter()
     .enumerate()
     .map(|(i, (name, qty))| Item {
+        table: ctw_game::ItemTable {
+            start: TABLE,
+            count: 5,
+            stride: 0x290,
+        },
         index: i as i32,
         slot: 0x500000 + i as u32 * 0x290,
         name_en: name.into(),
